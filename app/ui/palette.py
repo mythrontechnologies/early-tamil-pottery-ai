@@ -26,7 +26,9 @@ const P = window, D = document;
 const root = () => new URL('/', P.location.origin);
 const go = (slug, params) => { const u = new URL(slug, root()); for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v); P.location.assign(u.toString()); };
 const build = (ARTS, MODE) => [
-  {id: 'overview', label: 'Open overview', hint: 'page', run: () => go('')},
+  {id: 'image', label: 'Read an image (Image Mode)', hint: 'page', run: () => go('')},
+  {id: 'text', label: 'Read a text (Text Mode)', hint: 'page', run: () => go('text')},
+  {id: 'overview', label: 'Open overview', hint: 'page · research & review', run: () => go('overview')},
   {id: 'analyze', label: 'Analyze artifact', hint: 'page · inspect a photograph', run: () => go('analysis')},
   {id: 'annotate', label: 'Open annotation lab', hint: 'page', run: () => go('annotation')},
   {id: 'dataset', label: 'Open dataset', hint: 'page · gallery of artifacts', run: () => go('dataset')},

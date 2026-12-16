@@ -1,0 +1,35 @@
+# Transliteration scheme: the documented default convention for Text Mode (decision of the project
+# lead, 2026-12-16): Mahadevan 2003's epigraphic transliteration of Tamil-Brahmi.
+#
+# STATUS: PENDING. The project has not consulted a copy of Mahadevan 2003 (knowledge/references/
+# references.yaml R1 is `bibliographic_only`; only an unauthorised online copy was found and it must not
+# be used). The sign table below is therefore EMPTY on purpose: no correspondence may be entered from
+# memory, from a secondary summary, or from an unauthorised copy.
+#
+# To complete it: a named person consults an authorised copy (library or licensed), enters each sign
+# with its transliteration and an exact locator, and an authorised reviewer (approve_lexical_entry -
+# a Tamil historical linguist / epigraphist) approves each entry. Entries are short factual
+# correspondences cited to R1, not a bulk extraction of its text. Until then src.epigraphy.transcription
+# .normalize() returns "not available" with this reason, and readings are shown exactly as entered.
+#
+# TB-I / TB-II / TB-III: the orthographic systems are named by the project lead; their definitions are
+# to be entered from R1 together with the sign table. The software records a reading's system only when
+# a user or reviewer states it, and never infers it.
+
+kind: transliteration_scheme
+name: "Mahadevan 2003 epigraphic transliteration (Tamil-Brahmi)"
+id: mahadevan_2003
+reference: R1
+locator: "to be entered from an authorised copy"
+status: pending_verification        # pending_verification | approved
+orthographic_systems:
+  - {id: TB-I, definition: "to be entered from R1", review_status: pending}
+  - {id: TB-II, definition: "to be entered from R1", review_status: pending}
+  - {id: TB-III, definition: "to be entered from R1", review_status: pending}
+# Each sign entry (validated by the knowledge-base rules K1-K4 like every other entry):
+#   - {id: mahadevan_2003_<n>, sign: "<the sign as written in input: Unicode Brahmi or a scheme symbol>",
+#      transliteration: "...", unicode: "U+11013", reference_ids: [R1], locator: "R1 p. ...",
+#      verification_status: transcribed_unverified | verified_against_source, entered_by: "<id>",
+#      review_status: pending | approved, reviewed_by: "<id>"}
+# A sign is used only when review_status is approved AND verification_status is verified_against_source.
+entries: []

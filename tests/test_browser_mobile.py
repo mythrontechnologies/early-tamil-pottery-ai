@@ -15,6 +15,10 @@ dataset (``python -m src.synthetic generate``). Nothing here writes data: the ap
 * ``tests/browser/navigation.js``    one session moving through every page with the app's own navigation, in
                                      Research and Presentation mode, at phone / tablet / desktop width: the mode
                                      is kept, never emptied, and no page raises (text 100-200 %: no overflow).
+* ``tests/browser/reading_modes.js`` the two reading modes (T4): Image Mode and Text Mode as the only top-level entries,
+                                     the "Research & Review" menu with the nine research pages and Inscription review
+                                     (each opened by a real click), both modes' complete A-D result layout, their
+                                     separation, phone / tablet / desktop; the navigation survives a window resize.
 * ``tests/browser/reading.js``       the language / reading results (inscription status, transcription,
                                      transliteration, translation, completeness) of a synthetic run and a research
                                      photograph, Research and Presentation, phone / tablet / desktop, text 100-200 %;
@@ -218,10 +222,14 @@ def app_url():
         assert _port_closed(port), f"the Streamlit server still listens on port {port} after the tests"
 
 
-def run_probe(name: str, url: str, tmp_path: Path) -> dict:
-    """Run tests/browser/<name> in a fresh, private playwright-cli session; return its JSON result."""
+def run_probe(name: str, url: str, tmp_path: Path, subs: dict[str, str] | None = None) -> dict:
+    """Run tests/browser/<name> in a fresh, private playwright-cli session; return its JSON result.
+    ``subs`` replaces further placeholders in the script (e.g. ``__REGISTERED__`` with a file path)."""
     script = tmp_path / name
-    script.write_text((SCRIPTS / name).read_text(encoding="utf-8").replace("__BASE__", url), encoding="utf-8")
+    text = (SCRIPTS / name).read_text(encoding="utf-8").replace("__BASE__", url)
+    for placeholder, value in (subs or {}).items():
+        text = text.replace(placeholder, value)
+    script.write_text(text, encoding="utf-8")
     session = f"-s=etpai-test-{uuid.uuid4().hex[:8]}"
     env = os.environ | {"MSYS_NO_PATHCONV": "1"}
     run = dict(capture_output=True, env=env, cwd=tmp_path)      # the tool's logs land in tmp, not the repo
@@ -276,7 +284,8 @@ def test_every_page_fits_and_renders_at_every_text_size(app_url, tmp_path):
     (1280) width, text at 100-200 %: no horizontal overflow, no Streamlit exception, a heading."""
     cases = run_probe("pages.js", app_url, tmp_path)
     for vp in ("390x844", "768x1024", "1280x800"):
-        for page in ("overview", "annotation", "dataset", "evidence", "workflow", "learning", "review", "about"):
+        for page in ("image", "text", "overview", "annotation", "dataset", "evidence", "workflow", "learning",
+                     "review", "inscription-review", "about"):
             for scale in ("100%", "125%", "150%", "175%", "200%"):
                 assert f"{vp} {page} @{scale}" in cases
     broken = {c: m for c, m in cases.items() if m["exception"] or not m["heading"]}
@@ -291,7 +300,8 @@ def test_view_mode_is_kept_across_in_app_navigation(app_url, tmp_path):
     run crashed in boot() ("'NoneType' object has no attribute 'lower'"), and so did clicking the selected mode.
     The other probes load each page fresh (one session per page), so they could not see it."""
     r = run_probe("navigation.js", app_url, tmp_path)
-    pages = ("analysis", "annotation", "dataset", "evidence", "workflow", "learning", "review", "about", "overview")
+    pages = ("analysis", "annotation", "dataset", "evidence", "workflow", "learning", "review", "inscription-review",
+             "about", "overview")
     for vp in ("390x844", "768x1024", "1280x800"):
         assert r["first_load"][vp] == "Research"                                   # fresh session: the default
         assert r["deselect"][vp] == {"shown": "Research", "exception": 0}          # cannot be emptied
@@ -339,3 +349,77 @@ def test_language_reading_results_render_everywhere(app_url, tmp_path):
         assert by["INTERPRET"] == ["Synthetic language: not Tamil-Brahmi", f"Transliteration: {transliteration}",
                                    f"Translation: {translation}", f"Status: {STATUS_TEXT['translated']}"]
         assert by["OCR"] == ["Transcription (synthetic): SG01 SG09 SG02"]
+
+
+REGISTERED_PHOTO = (ROOT / "data" / "raw" / "tamil_nadu_pottery" / "wikimedia_commons"
+                    / "wmc_133978224_Adichanallur_earthenware_burial_urns.jpg")   # WMC_ADICHANALLUR_INSITU_URNS
+
+
+@pytest.mark.skipif(not REGISTERED_PHOTO.exists(), reason="the registered research photograph is not in data/raw")
+def test_two_reading_modes_research_menu_separation_and_result_layout(app_url, tmp_path):
+    """T4 in a real browser, phone / tablet / desktop, through the app's own navigation only (real clicks on links a
+    person can see). Image Mode and Text Mode are the only top-level entries (Image Mode the default page); the nine
+    research pages and Inscription review sit in the "Research & Review" menu and each opens from it; both modes show
+    the one A-D result layout; an upload never shows on Text Mode, typed text never on Image Mode; the navigation does
+    not stay collapsed into "N more" after the window is narrowed and widened again (theme_v3.css regression)."""
+    unregistered = ROOT / "tests" / "fixtures" / "images" / "rgb_gradient.png"    # synthetic pattern, no provenance
+    r = run_probe("reading_modes.js", app_url, tmp_path,
+                  {"__REGISTERED__": REGISTERED_PHOTO.as_posix(), "__UNREGISTERED__": unregistered.as_posix()})
+    research = [("Overview", "/overview"), ("Analysis", "/analysis"), ("Annotation", "/annotation"),
+                ("Dataset", "/dataset"), ("Evidence", "/evidence"), ("Workflow", "/workflow"),
+                ("Learning", "/learning"), ("Review", "/review"), ("Inscription review", "/inscription-review"),
+                ("About", "/about")]
+    bcd = ["B. Modern Tamil translation / interpretation", "C. English translation", "D. Uncertainty"]
+    for vp in ("390x844", "768x1024", "1280x800"):
+        v = r[vp]
+        assert v["layout"] == ("sidebar" if vp == "390x844" else "top bar"), vp
+        # primary navigation: the two reading modes only
+        p = v["primary"]
+        assert (p["default_page"]["path"], p["default_page"]["title"]) == ("/", "Image Mode"), vp
+        assert [(x["text"], x["path"]) for x in p["links"] if x["section"] == ""] == [("Image Mode", "/"), ("Text Mode", "/text")], vp
+        if v["layout"] == "top bar":                   # the menu is shown, and closed until it is clicked
+            assert p["menu_triggers"] == ["Research & Review"], (vp, p)
+            assert not [x for x in p["links"] if x["section"]], (vp, p["links"])
+        # the Research & Review menu, and every entry opened from it
+        assert v["menu"]["opened"] in ("dropdown", "sidebar"), (vp, v["menu"])
+        assert [(x["text"], x["path"]) for x in v["menu"]["links"] if x["section"] == "Research & Review"] == research, vp
+        for name, path in research:
+            c = v["research"][name]
+            assert c["clicked"] and c["menu"] in ("dropdown", "sidebar"), (vp, name, c)
+            assert c["path"] == path and c["heading"] and c["view_switch"] == 1 and c["exception"] == 0, (vp, name, c)
+        # Image Mode: an uploader, no text box, the A-D layout for a registered and an unregistered image
+        e = v["image"]["empty"]
+        assert v["image"]["nav"]["clicked"], vp
+        assert (e["path"], e["uploader"], e["textbox"], e["view_switch"], e["sections"], e["exception"]) == ("/", 1, 0, 0, [], 0), (vp, e)
+        for kind in ("registered", "unregistered"):
+            s = v["image"][kind]
+            assert s["sections"] == ["A. Extracted text (AI draft - not an expert reading)", *bcd], (vp, kind, s["sections"])
+            assert s["state_badge"] and s["textbox"] == 0 and s["view_switch"] == 0 and s["exception"] == 0, (vp, kind, s)
+            assert max(s["overflow"].values()) <= 1, (vp, kind, s["overflow"])
+            if s["a_text"] is None:                    # nothing was read: stated, never invented, and D says why
+                assert "Not available — there is no reading to translate." in s["b_body"], (vp, kind)
+                assert "Not available — there is no reading to translate." in s["c_body"], (vp, kind)
+                assert s["d_items"], (vp, kind)
+        assert "Reading recorded by a person" not in v["image"]["unregistered"]["a_body"], vp
+        # Text Mode: reached with an Image Mode result in the session, which it does not show
+        t = v["separation"]["text_page_after_image_result"]
+        assert v["text"]["nav"]["clicked"], vp
+        assert (t["path"], t["uploader"], t["textbox"], t["view_switch"], t["sections"]) == ("/text", 0, 1, 0, []), (vp, t)
+        tr = v["text"]["result"]
+        assert tr["sections"] == ["A. Supplied text (exactly as entered)", *bcd], (vp, tr["sections"])
+        assert tr["a_text"] == v["text"]["input"], (vp, tr["a_text"])          # kept exactly as entered
+        assert tr["state_badge"] and tr["uploader"] == 0 and tr["exception"] == 0, (vp, tr)
+        assert max(tr["overflow"].values()) <= 1, (vp, tr["overflow"])
+        for marker in ("[UNCLEAR LETTER]", "[ALTERNATIVE: pa / ma]", "[UNCLEAR WORD]", "ka[UNCLEAR LETTER]ṉ"):
+            assert any(i.startswith(marker + " — ") for i in tr["d_items"]), (vp, marker, tr["d_items"])
+        # every word is incomplete or a marker, so nothing can be interpreted, whatever the lexicon holds
+        assert tr["b_body"].endswith("no reliable interpretation is supported by reviewed lexical evidence."), vp
+        assert tr["c_body"].endswith("no reliable interpretation is supported by reviewed lexical evidence."), vp
+        # back on Image Mode, with a Text Mode result in the session, which it does not show
+        i = v["separation"]["image_page_after_text_result"]
+        assert v["separation"]["nav_back"]["clicked"], vp
+        assert (i["path"], i["uploader"], i["textbox"], i["view_switch"], i["sections"]) == ("/", 1, 0, 0, []), (vp, i)
+        if v["layout"] == "top bar":                   # narrowed into the phone layout and widened again
+            z = v["resized"]
+            assert [(x["text"], x["path"]) for x in z["links"] if x["section"] == ""] == [("Image Mode", "/"), ("Text Mode", "/text")], (vp, z)
+            assert z["menu_triggers"] == ["Research & Review"], (vp, z)

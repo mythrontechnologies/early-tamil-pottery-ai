@@ -179,7 +179,7 @@ async page => {
         HTMLCanvasElement.prototype.getContext = function (type, ...a) { return /webgl/i.test(type) ? null : orig.call(this, type, ...a); }; });
     }
     const h = await c.newPage();
-    await h.goto(BASE + '/');
+    await h.goto(BASE + '/overview');            // the Overview's 3D scene (Image Mode is now at /)
     const scene = await waitFrame(h, '3D illustration');
     await h.waitForTimeout(3000);
     if (scene) {

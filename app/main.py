@@ -2,10 +2,15 @@
 
     streamlit run app/main.py
 
-Nine pages in a top navigation: Overview, Analysis, Annotation, Dataset, Evidence, Workflow,
-Learning, Review, About. Analysis and the annotation tool keep their own files (and can run alone); the other
-pages live in app/views/. Everything is read-only except the annotation tool and the Review page, which
-append to the annotation store / review ledger through their validated, ledger-chained APIs.
+The primary interface exposes only the two reading modes: Image Mode (the default page) and Text Mode.
+They share one result layout (extracted / supplied text, modern Tamil, English, uncertainty).
+
+The nine research pages - Overview, Analysis, Annotation, Dataset, Evidence, Workflow, Learning, Review,
+About - are kept unchanged in a secondary "Research & Review" menu, with the collaborative Inscription
+review page beside them (out of the way of the reading interface). Analysis and the annotation tool keep their own files (and can run
+alone); the other pages live in app/views/. Everything is read-only except the annotation tool and the
+Review page, which append to the annotation store / review ledger through their validated, ledger-chained
+APIs.
 """
 
 from __future__ import annotations
@@ -22,8 +27,11 @@ import streamlit as st
 
 st.set_page_config(page_title="Early Tamil Pottery AI", layout="wide")
 
-pages = st.navigation([
-    st.Page("views/overview.py", title="Overview", default=True),
+pages = st.navigation({
+    "": [st.Page("views/image_mode.py", title="Image Mode", default=True),
+         st.Page("views/text_mode.py", title="Text Mode", url_path="text")],
+    "Research & Review": [
+    st.Page("views/overview.py", title="Overview", url_path="overview"),
     st.Page("analyze.py", title="Analysis", url_path="analysis"),
     st.Page("annotate.py", title="Annotation", url_path="annotation"),
     st.Page("views/dataset.py", title="Dataset", url_path="dataset"),
@@ -31,8 +39,10 @@ pages = st.navigation([
     st.Page("views/workflow.py", title="Workflow", url_path="workflow"),
     st.Page("views/learning.py", title="Learning", url_path="learning"),
     st.Page("views/review.py", title="Review", url_path="review"),
+    st.Page("views/inscription_review.py", title="Inscription review", url_path="inscription-review"),
     st.Page("views/about.py", title="About", url_path="about"),
-], position="top")
+    ],
+}, position="top")
 # No icons in the navigation: Streamlit renders Material icons as ligature text, which screen
 # readers would announce as part of every link name ("center_focus_strong Analysis").
 pages.run()

@@ -13,6 +13,12 @@
   border: 1px solid rgba(236, 228, 216, .12); border-radius: 999px; padding: 3px 6px; margin-top: 6px;
   box-shadow: 0 12px 30px -18px rgba(0, 0, 0, .9); width: max-content;
 }
+/* Streamlit's top navigation (rc-overflow) moves whatever does not fit its own measured width into an
+   "N more" item. With the island sized to its content, one narrow measurement (a first paint before the
+   links are laid out, or a window narrowed into the sidebar layout and widened again) collapsed every
+   link, Image Mode and Text Mode included, into "12 more", and the island then never had room to grow
+   back. A floor just above the three top-level entries (26.1rem at any text size) lets it always recover. */
+[data-testid="stHeader"] > div > div:has(a[data-testid="stTopNavLink"]) { min-width: min(100%, 28rem); }
 a[data-testid="stTopNavLink"] { border-radius: 999px !important; transition: background .3s var(--spring-ease); }
 
 /* eyebrow pill */

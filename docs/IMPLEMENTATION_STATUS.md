@@ -170,6 +170,30 @@ re-checked): see the Tests table.
    it refers to); each check re-derives what it needs, and incomplete sequences are refused, not
    repaired.
 
+## Tamil-Brahmi reading application — T1–T7 (2026-12-16)
+
+Built to the refined specification after Phase 10.2, following the approved plan
+(`outputs/tamil_brahmi_spec_audit_and_plan.md`) and the project lead's decisions on navigation,
+lexical sources and transliteration. Nothing committed; no existing record rewritten. User guide:
+[`READING_GUIDE.md`](READING_GUIDE.md).
+
+| Phase | What was added | Tests |
+|---|---|---|
+| T1 data model | `src/epigraphy/model.py` (Inscription, Grapheme, LexicalEntry, Translation + validators; stable `ins_<artifact>_NN` ids; exact text kept, normalisation separate; predictions never verified; translations bound to the reading's SHA-256), `sources.py` (licence policy: Tamil Lexicon, Tamilex, Mahadevan 2003 and every references.yaml work citation-only, no verbatim copying, no bulk import), `lexicon.py` (append-only reviewed lexicon: propose → approve / reject / withdraw, no self-review, decision-time authority), `inscriptions.py` (read-only inscription views from the research records); reviewer permissions `propose_lexical_entry` and `approve_lexical_entry` (the latter withheld by default) | `test_epigraphy_model.py` 18 |
+| T2 reading format | `transcription.py`: exact-text tokeniser; `[UNCLEAR LETTER]`, `[UNCLEAR WORD]`, `[ALTERNATIVE: a / b]`; editorial notation preserved and flagged, never interpreted; Brahmi signs identified by Unicode names; TB system only when stated; normalisation only from an approved scheme; abstained graphemes → `[UNCLEAR LETTER]`. `knowledge/transliteration/mahadevan_2003.yaml`: the default scheme as a KB document with an **empty, pending** sign table (R1 not yet consulted) | `test_epigraphy_transcription.py` 27 (+2 mutations caught) |
+| T3 linguistic engine | `linguistic.py`: exact-form retrieval over approved entries + published readings; supported / uncertain / unresolved per word; alternatives never chosen; incomplete words never completed; names not translated; Tamil + English assembled only from approved meanings, word by word, with explicit markers for the rest | `test_epigraphy_linguistic.py` 13 (+3 mutations caught) |
+| T4 two-mode UI | `reader.py` (one `ReadingResult` for both modes; Text Mode imports no image code; Image Mode labels extractions AI drafts), `app/views/image_mode.py`, `text_mode.py`, `app/ui/reading_result.py` (sections A–D + per-word evidence); `app/main.py`: Image Mode (default) and Text Mode first, the nine existing pages unchanged under **Research & Review** | `test_reading_modes.py` 11; existing UI tests adapted (default page) |
+| T5 collaborative review | `review.py` + `app/views/inscription_review.py`: proposals (exact), grapheme corrections, comments with references, agree / disagree (latest counts, all kept), authorised resolution (no self-resolution; equal or higher authority to replace; "remains unresolved" allowed); hash-chained, decision-time authority | `test_epigraphy_review.py` 11 |
+| T6 sequence assembly | `segmentation.py` / `recognition.py`: human-marked character regions of a registered photograph → crops → the PROMOTED research recogniser (never synthetic) → candidates kept → assembled reading (abstention → unclear, close candidates → alternative, order assumed left to right and flagged); `scoring.py`: CER / WER against expert-resolved readings of frozen gold artifacts only, markers = one unread position | `test_epigraphy_sequence.py` 8 (incl. an end-to-end run with a trained, promoted test recogniser) |
+
+**Limits (honest).** There are 0 expert-verified signs, so no recogniser can be promoted and Image Mode
+extracts nothing from real photographs; no validated automatic grapheme segmenter exists. The reviewed
+lexicon is empty and the four published readings are unverified, so Text Mode answers Unresolved (or
+Uncertain for a published reading) for nearly everything. Translations are word-by-word glosses, not
+grammatical compositions. The Mahadevan 2003 sign table must be entered from an authorised copy and
+approved before any normalised transliteration is produced. The Tamil UI label "பெயர்" (name) and any
+Tamil interface text should be checked by a Tamil speaker. Identity is selected, not authenticated.
+
 ## Tests
 
 | Suite | Result |

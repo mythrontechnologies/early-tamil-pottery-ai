@@ -98,6 +98,10 @@ def research_activity(paths: LearningPaths, *, include_project: bool = True) -> 
         fs = [f for f in _files(paths.ledgers / d) if not f.name.endswith(".lock")]
         if fs:
             out.append({"source": f"{d}/", "kind": "directory", "count": len(fs)})
+    for name in ("lexicon.jsonl", "inscription_reviews.jsonl"):          # src/epigraphy (lexicon, review)
+        ep = paths.ledgers.parent / "epigraphy" / name
+        if _lines(ep) or ledger_path(ep).exists():
+            out.append({"source": f"epigraphy/{name}", "kind": "ledger", "count": _lines(ep)})
     fs = _files(paths.models)
     if fs:
         out.append({"source": "models/", "kind": "training_run_files", "count": len(fs)})

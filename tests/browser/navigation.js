@@ -20,7 +20,8 @@ async page => {
   const browser = page.context().browser();
   const PAGES = [['analysis', '/analysis'], ['annotation', '/annotation'], ['dataset', '/dataset'],
                  ['evidence', '/evidence'], ['workflow', '/workflow'], ['learning', '/learning'],
-                 ['review', '/review'], ['about', '/about'], ['overview', '/']];
+                 ['review', '/review'], ['inscription-review', '/inscription-review'], ['about', '/about'],
+                 ['overview', '/overview']];
   const ROUTE = [...PAGES, ...PAGES.slice(0, -1).reverse()];        // forward, then back: every neighbour pair
   const VIEWPORTS = [[390, 844, true], [768, 1024, true], [1280, 800, false]];
   const SCALES = [100, 125, 150, 175, 200];
@@ -42,13 +43,20 @@ async page => {
     await idle(p);
     return true;
   };
+  const clickLink = p => path => {                // a nav link with this path, if it is rendered now
+    // top bar, an open "Research & Review" dropdown (its entries are stTopNavDropdownLink), or the sidebar
+    const a = [...document.querySelectorAll('[data-testid="stTopNavLink"], [data-testid="stTopNavDropdownLink"], [data-testid="stSidebarNavLink"]')]
+      .find(x => new URL(x.href).pathname === path);
+    if (a) a.click();
+    return !!a;
+  };
   const navigate = async (p, path) => {         // the app's own navigation: top bar, or the sidebar on a phone
-    const found = await p.evaluate(path => {
-      const a = [...document.querySelectorAll('[data-testid="stTopNavLink"], [data-testid="stSidebarNavLink"]')]
-        .find(x => new URL(x.href).pathname === path);
-      if (a) a.click();
-      return !!a;
-    }, path);
+    let found = await p.evaluate(clickLink(p), path);
+    if (!found) {                                  // research pages sit in the collapsible "Research & Review" menu
+      const menu = p.getByText('Research & Review', { exact: true }).first();
+      if (await menu.count()) { await menu.click(); await p.waitForTimeout(500); }
+      found = await p.evaluate(clickLink(p), path);
+    }
     await p.waitForURL(u => u.pathname === path, { timeout: 60000 });          // u is a URL object
     await p.locator('.st-key-etp_mode_switch [role="radio"], [data-testid="stException"]').first().waitFor({ timeout: 180000 });
     await idle(p);
@@ -92,7 +100,7 @@ async page => {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: mobile, hasTouch: mobile,
                                            deviceScaleFactor: mobile ? 3 : 1 });
     const p = await ctx.newPage();
-    await p.goto(BASE + '/');
+    await p.goto(BASE + '/overview');             // a research page (the reading pages have no view switch)
     await p.locator('.st-key-etp_mode_switch [role="radio"]').first().waitFor({ timeout: 180000 });
     await idle(p);
     out.first_load[vp] = await shown(p);

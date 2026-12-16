@@ -26,6 +26,11 @@ src/
   reasoning/      deterministic evidence-based reasoning: script, reading, meaning, age, period, limitations
   dating/         signed-year arithmetic (no year 0), evidence-tiered age estimation, chronology positions
   translation/    translation / meaning: only what a human source established
+  epigraphy/      the two-mode reading application (docs/READING_GUIDE.md): records (Inscription, Grapheme,
+                  LexicalEntry, Translation) linked by stable ids; diplomatic transcription with explicit
+                  [UNCLEAR ...] / [ALTERNATIVE ...] markers; licence-policed, reviewed lexicon; evidence-first
+                  linguistic engine (supported / uncertain / unresolved); Image / Text Mode reader; grapheme
+                  recognition + sequence assembly (promoted research model only); inscription review; scoring
   detection/      inscription regions (human / user / AI) + detector interface (NoDetector default)
   ocr/            enhancement (viewing aid), mark-analysis and OCR interfaces (null engines default)
   classification/ script classifier interface (NoModelClassifier default; CheckpointClassifier)
@@ -168,11 +173,24 @@ real / unregistered image ──X── synthetic pipeline (never applied)
     recovery hold until a named person decides; a hand-added line is still tampering. The lock is per machine:
     appends to network locations are refused by default, and divergent copies are compared and preserved side by
     side, never concatenated (Phase 10.2).
+23. **Abstention is not open-set recognition.** The recogniser abstains below a validated max-probability threshold
+    (`abstained_low_confidence`); it does not detect unknown classes, and says so in every prediction.
 24. **Files outside the ledgers have manifests.** Every review queue is recorded (path, SHA-256, size, sources) in
     the hash-chained `queue_manifests.jsonl`; backups carry a `<backup>.manifest.json`; `integrity-check` reports
     missing, changed and additional files (Phase 10.2).
-23. **Abstention is not open-set recognition.** The recogniser abstains below a validated max-probability threshold
-    (`abstained_low_confidence`); it does not detect unknown classes, and says so in every prediction.
+25. **A reading is never altered; uncertainty is never hidden.** Text is kept exactly (no Unicode or spelling
+    normalisation); a normalised transliteration is separate and comes only from an approved scheme (Mahadevan 2003
+    is the documented default; its sign table is pending until entered from an authorised copy of R1). Unclear
+    letters / words and alternatives are explicit markers; an abstained grapheme becomes `[UNCLEAR LETTER]`; an
+    incomplete word is never completed; a translation is bound to the SHA-256 of the exact reading (src/epigraphy).
+26. **Translation is evidence-first.** Exact-form retrieval over approved lexicon entries (proposed by registered
+    contributors, approved by a reviewer holding the default-withheld `approve_lexical_entry`) and published
+    readings (at most uncertain); only supported words are translated, word by word; citation-only sources
+    (Tamil Lexicon, Tamilex, Mahadevan 2003, references.yaml) can never be copied or bulk-ingested.
+27. **Two modes, one result, clean separation.** Text Mode imports no image code; Image Mode uses only a promoted
+    research recogniser (never a synthetic one) and labels its reading an AI draft; collaborative inscription review
+    (proposals, comments, agree / disagree, authorised resolution, no self-resolution) is append-only and lives in
+    Research & Review.
 
 ## Hybrid learning pipeline (src/learning, 2026-12)
 

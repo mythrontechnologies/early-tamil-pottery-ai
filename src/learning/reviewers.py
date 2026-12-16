@@ -11,10 +11,13 @@ trail.
 
 Roles (authority order) and their default permissions:
 
-    project_annotator  (1)  accept, correct, reject, dispute, mark_unreadable, supersede_own
+    project_annotator  (1)  accept, correct, reject, dispute, mark_unreadable, supersede_own,
+                            propose_lexical_entry
                             - observations only: an annotator's accept / correct never makes training data
     expert             (2)  + verify_training_label, supersede_lower, freeze_gold, approve_model,
-                              migrate_partition
+                              migrate_partition; may also hold approve_lexical_entry, which is
+                              WITHHELD by default and granted explicitly (a historical linguist /
+                              epigraphist), see DEFAULT_WITHHELD
     senior_expert      (3)  + manage_registry
 
 A registration may grant a SUBSET of the role's permissions (never more). Every registry change
@@ -63,14 +66,19 @@ REGISTRY_SCHEMA_VERSION = "1.0.0"
 ROLES: dict[str, int] = {"project_annotator": 1, "expert": 2, "senior_expert": 3}
 #: Roles whose accept / correct decisions can make an item training data (with the permission).
 VERIFYING_ROLES = ("expert", "senior_expert")
-_ANNOTATOR = ("accept", "correct", "reject", "dispute", "mark_unreadable", "supersede_own")
-_EXPERT = (*_ANNOTATOR, "verify_training_label", "supersede_lower", "freeze_gold", "approve_model", "migrate_partition")
+_ANNOTATOR = ("accept", "correct", "reject", "dispute", "mark_unreadable", "supersede_own", "propose_lexical_entry")
+_EXPERT = (*_ANNOTATOR, "verify_training_label", "supersede_lower", "freeze_gold", "approve_model", "migrate_partition",
+           "approve_lexical_entry")
 ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "project_annotator": _ANNOTATOR,
     "expert": _EXPERT,
     "senior_expert": (*_EXPERT, "manage_registry"),
 }
 PERMISSIONS = tuple(dict.fromkeys(p for ps in ROLE_PERMISSIONS.values() for p in ps))
+#: Permissions a role CAN hold but that are not granted by default: they must be named explicitly at
+#: registration / role change. Approving historical lexical entries should go to a Tamil historical
+#: linguist or epigraphist, not to every expert (src/epigraphy/lexicon.py).
+DEFAULT_WITHHELD = ("approve_lexical_entry",)
 #: Review decision -> the permission it needs.
 DECISION_PERMISSION = {"accepted": "accept", "corrected": "correct", "rejected": "reject", "disputed": "dispute",
                        "unreadable": "mark_unreadable"}
@@ -300,7 +308,7 @@ class ReviewerRegistry:
             raise ReviewerError(f"unknown role {role!r}; use one of {tuple(ROLES)}")
         allowed = ROLE_PERMISSIONS[role]
         if permissions is None:
-            return list(allowed)
+            return [p for p in allowed if p not in DEFAULT_WITHHELD]
         extra = sorted(set(permissions) - set(allowed))
         if extra:
             raise ReviewerError(f"role {role} cannot be granted {extra}")
@@ -386,6 +394,7 @@ def require_actor(paths: LearningPaths, actor: str, permission: str) -> dict[str
 __all__ = [
     "BOOTSTRAP_STATEMENT",
     "DECISION_PERMISSION",
+    "DEFAULT_WITHHELD",
     "EVENTS",
     "PERMISSIONS",
     "QUALIFICATION_STATUS",

@@ -26,6 +26,7 @@ evidence", which is the correct answer. See
 
 | Question | Answer |
 |---|---|
+| **How do I read an inscription?** | Open the app: **Image Mode** (upload a photograph) or **Text Mode** (type or paste a reading). Both show the same four sections — the extracted / supplied text, a modern Tamil and an English translation, and every unclear portion — built only from reviewed evidence. Today Image Mode extracts nothing (no validated recogniser: 0 expert-verified signs) and Text Mode answers *Unresolved* for most words (the reviewed lexicon is empty); both say so. See [`docs/READING_GUIDE.md`](docs/READING_GUIDE.md). Research pages are under **Research & Review**. |
 | **What does the system do?** | Given a photograph of a pottery sherd, it reports image quality, the human evidence recorded for that object (who said what), an evidence-based script / reading / meaning / date assessment with explicit uncertainty, and — separately, never as evidence — any AI observation. It also runs the whole annotation → agreement → adjudication → promotion → training → evaluation workflow. |
 | **What works now?** | Everything above, on real photographs, with the honest result "Insufficient evidence" because no expert has annotated yet. The full AI pipeline (classify → detect → segment → OCR → interpret → reason) works end to end in **Synthetic Demonstration** mode. |
 | **What is synthetic mode?** | A procedurally generated engineering dataset (1,000 objects, 2,202 images; invented glyphs, invented rules) used only to prove the software works. Every synthetic output says **SYNTHETIC — NOT ARCHAEOLOGICAL EVIDENCE**; synthetic models never see a real photograph and real mode never runs one. |
@@ -121,13 +122,13 @@ python -m src.learning experiments                # SYNTHETIC experiments A-C (~
 
 Guides: [`TRAINING_GUIDE`](docs/TRAINING_GUIDE.md) · [`DATASET_GUIDE`](docs/DATASET_GUIDE.md) ·
 [`EVALUATION_GUIDE`](docs/EVALUATION_GUIDE.md) · [`IMPLEMENTATION_STATUS`](docs/IMPLEMENTATION_STATUS.md) ·
-[`ARCHITECTURE`](docs/ARCHITECTURE.md) (pipeline diagram, invariants 16-24).
+[`ARCHITECTURE`](docs/ARCHITECTURE.md) (pipeline diagram, invariants 16-27) · [`READING_GUIDE`](docs/READING_GUIDE.md).
 
 ## Run it
 
 ```powershell
 .\scripts\setup.ps1                 # once (add -Cpu for CPU-only); Linux: scripts/setup.sh
-.\scripts\start_app.ps1             # http://localhost:8501  (all nine pages)
+.\scripts\start_app.ps1             # http://localhost:8501  (Image Mode / Text Mode; research pages under Research & Review)
 .\scripts\start_api.ps1             # http://127.0.0.1:8765  (GET /health, POST /analyze)
 python -m src.inference analyze photo.jpg     # the same analysis on the command line
 python -m src.workflow status                 # every stage, raw data -> evaluation, and the next step

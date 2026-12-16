@@ -1,0 +1,101 @@
+# Reading Guide — Image Mode and Text Mode
+
+The application's primary interface has two modes and one result layout. Everything else (the
+research, annotation, learning and review pages) is in the **Research & Review** menu.
+
+```powershell
+streamlit run app/main.py        # opens Image Mode; Text Mode is beside it
+```
+
+## The two modes
+
+| | Image Mode (`/`) | Text Mode (`/text`) |
+|---|---|---|
+| Input | a photograph of an inscription | typed or pasted text: Tamil-Brahmi (Unicode), Tamil script, or a Latin transliteration |
+| What runs | image validation → SHA-256 identity → inscription regions → grapheme recognition (a **promoted** research recogniser only) → sequence assembly → the linguistic engine | the linguistic engine only — **no image code is imported** (tested) |
+| Section A | the **extracted** reading, always labelled an *AI draft*; a reading a person recorded for a **registered** photograph is shown separately with its source | the text **exactly as entered** |
+
+## The result (both modes)
+
+* **A. Extracted / Supplied text** — exact; a normalised transliteration appears separately, only
+  when an approved scheme exists (see below).
+* **B. Modern Tamil** and **C. English** — produced only from **approved lexical entries**, word by
+  word; every other word is carried as `[UNCERTAIN: …]` or `[UNRESOLVED: …]`. If nothing is
+  supported, both say *Not available* and why. A proper name is not translated.
+* **D. Uncertainty** — every unclear letter or word, alternative, editorial mark, uncertain or
+  unresolved word, and any problem with the input.
+* **Evidence for each word** (expandable) — the lexical entry or published reading, its source and
+  locator, who approved it, and the reasoning.
+
+States: **Supported** (sufficient reviewed evidence), **Uncertain** (incomplete or ambiguous
+evidence), **Unresolved** (no reliable interpretation). Only Supported is presented as established.
+
+## Marking what cannot be read
+
+| Marker | Meaning |
+|---|---|
+| `[UNCLEAR LETTER]` | a letter that cannot be reliably identified |
+| `[UNCLEAR WORD]` | a word that cannot be reliably identified |
+| `[ALTERNATIVE: reading A / reading B]` | two or more readings; none is chosen |
+
+Editorial notation from editions — `( )`, `?`, `...`, other `[ ]` — is kept verbatim and flagged as
+uncertain; the software does not decide what it means. Malformed markers and unbalanced brackets are
+reported, never repaired. An incomplete word is never completed and never looked up.
+
+## Transliteration
+
+The documented default convention is **Mahadevan 2003** (`knowledge/references/references.yaml` R1).
+The exact input is always kept; a normalised transliteration is stored separately and names its
+scheme. **The scheme's sign table is pending**: the project has not consulted an authorised copy of
+R1, so nothing has been entered and normalisation reports *not available*. Each sign entry must cite
+R1 with a locator, be verified against the source and be approved by an authorised reviewer
+(`knowledge/transliteration/mahadevan_2003.yaml`). The orthographic system (TB-I / TB-II / TB-III)
+is recorded only when stated, never inferred; modern Tamil spelling is never imposed. Brahmi Unicode
+input is identified by its Unicode character names — characters, not sound values.
+
+## Lexical evidence and licences
+
+Matching is **exact** (no fuzzy, case-folded or modernised match). Evidence comes from:
+
+* the project's own **reviewed lexicon** (`data/metadata/epigraphy/lexicon.jsonl`): registered
+  contributors (`propose_lexical_entry`) propose entries in their own words; an authorised reviewer
+  (`approve_lexical_entry` — withheld by default, to be granted to a Tamil historical linguist or
+  epigraphist) approves or rejects; nobody reviews their own proposal; every entry keeps provenance,
+  source, locator, licence, period and review status; only approved, current entries are evidence;
+* **published readings** in `knowledge/inscriptions/published_readings.yaml` (as printed,
+  transcribed but unverified) — at most *Uncertain*.
+
+Source policy (`src/epigraphy/sources.py`, decided by the project lead on 2026-12-16):
+
+| Source | Allowed use |
+|---|---|
+| Tamil Lexicon (University of Madras; DSAL, University of Chicago) — CC BY-NC-ND 2.0 as stated | consultation and citation only; no bulk ingestion, redistribution or bundled derivative; written permission for deeper integration |
+| Tamilex (University of Hamburg) | citation only until reuse terms are confirmed; no bulk ingestion |
+| Mahadevan 2003 (R1) and every other reference in `references.yaml` | citation only; no bulk extraction |
+| `project_authored` | entries written by contributors from independently authored, properly sourced material |
+| `permission_cleared` | material used under a written permission (named on the entry) |
+
+Citation-only sources refuse `verbatim_from_source`, refuse bulk import, and fix the licence label.
+
+## Collaborative review (Research & Review → Inscription review)
+
+Registered reviewers propose complete readings (kept exactly) or grapheme corrections, comment with
+references, and record agreement or disagreement; an authorised reviewer (`supersede_lower`) resolves
+— accepting one proposal or recording that the inscription remains unresolved. Nobody resolves in
+favour of their own proposal; a later resolution needs equal or higher authority; every event is
+kept in a hash-chained ledger with the reviewer's decision-time authority. An AI draft never becomes
+an accepted reading by itself. Identity is **selected, not authenticated**; qualifications are
+self-declared.
+
+## What it cannot do yet (honestly)
+
+* **No real reading from photographs.** There are 0 expert-verified signs, so no recogniser can be
+  trained or promoted; Image Mode says so. Grapheme regions come only from character regions a person
+  marked on a registered photograph (no validated automatic segmenter exists); reading order is
+  assumed left to right and flagged.
+* **No translation of most texts.** The reviewed lexicon is empty; the four published readings are
+  transcribed but unverified. Text Mode therefore answers *Unresolved* (or *Uncertain*, for a
+  published reading) — correctly.
+* **Word-by-word only.** B and C concatenate approved glosses; no grammar or free composition.
+* **No benchmark.** CER / WER (`src/epigraphy/scoring.py`) are scored only against expert-resolved
+  readings of frozen gold artifacts; none exist, so evaluation is BLOCKED.

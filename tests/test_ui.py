@@ -262,6 +262,8 @@ def test_presentation_mode_hides_research_detail(apptest, ui_mode, shown):
 #: the pages in app/main.py's navigation order
 PAGES = ["views/overview.py", "analyze.py", "annotate.py", "views/dataset.py", "views/evidence.py",
          "views/workflow.py", "views/about.py"]
+#: The two reading pages (the default page is Image Mode): they carry no view switch, but must keep the mode.
+READING_PAGES = ["views/image_mode.py", "views/text_mode.py"]
 
 
 @pytest.mark.parametrize("chosen", ["Research", "Presentation"])
@@ -272,15 +274,18 @@ def test_view_mode_survives_every_page_switch(apptest, chosen):
     Annotation page's unsaved regions), which crashed the first run after switching between them here."""
     from ui.boot import DEFAULT_MODE, MODE_KEY, SWITCH_KEY
 
-    at = apptest("main.py").run()
+    at = apptest("main.py").run()                                   # the default page: Image Mode
     assert not at.exception and at.session_state[MODE_KEY] == DEFAULT_MODE == "Research"      # fresh session
+    at.switch_page(PAGES[0]).run()
     at.segmented_control(key=SWITCH_KEY).set_value(chosen).run()
-    for page in PAGES[1:] + PAGES[::-1]:
+    for page in PAGES[1:] + READING_PAGES + PAGES[::-1]:
         at.switch_page(page).run()
         assert not at.exception, (page, [e.value for e in at.exception])
         at.run()                                                    # any interaction on the page
         assert not at.exception, (page, [e.value for e in at.exception])
-        assert at.session_state[MODE_KEY] == chosen and at.segmented_control(key=SWITCH_KEY).value == chosen, page
+        assert at.session_state[MODE_KEY] == chosen, page
+        if page not in READING_PAGES:
+            assert at.segmented_control(key=SWITCH_KEY).value == chosen, page
 
 
 def test_view_mode_switch_cannot_be_emptied(apptest):
@@ -299,8 +304,9 @@ def test_palette_mode_link_sets_the_view_mode(apptest):
     at = apptest("main.py")
     at.query_params["mode"] = "presentation"
     at.run()
-    assert not at.exception
-    assert at.session_state[MODE_KEY] == "Presentation" and at.segmented_control(key=SWITCH_KEY).value == "Presentation"
+    assert not at.exception and at.session_state[MODE_KEY] == "Presentation"
+    at.switch_page("views/overview.py").run()                       # a page that shows the switch
+    assert not at.exception and at.segmented_control(key=SWITCH_KEY).value == "Presentation"
 
 
 def test_an_invalid_view_mode_is_an_error_not_a_silent_default(apptest):

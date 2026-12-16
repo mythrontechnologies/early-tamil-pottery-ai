@@ -8,9 +8,9 @@
 async page => {
   const BASE = '__BASE__';
   const browser = page.context().browser();
-  const PAGES = [['overview', ''], ['annotation', '/annotation'], ['dataset', '/dataset'],
+  const PAGES = [['image', ''], ['text', '/text'], ['overview', '/overview'], ['annotation', '/annotation'], ['dataset', '/dataset'],
                  ['evidence', '/evidence'], ['workflow', '/workflow'], ['learning', '/learning'],
-                 ['review', '/review'], ['about', '/about']];
+                 ['review', '/review'], ['inscription-review', '/inscription-review'], ['about', '/about']];
   const VIEWPORTS = [[390, 844, true], [768, 1024, true], [1280, 800, false]];
   const SCALES = [100, 125, 150, 175, 200];
   const setScale = async (p, pct) => {

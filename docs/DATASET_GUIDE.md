@@ -88,8 +88,8 @@ python -m src.learning reviewers                                                
 
 | Role (authority) | May | Makes training data? |
 |---|---|---|
-| `project_annotator` (1) | accept, correct, reject, dispute, mark unreadable, correct own decisions | no — observations wait for an expert |
-| `expert` (2) | + verify training labels, supersede lower-authority decisions, freeze gold, approve models, migrate partitions | yes |
+| `project_annotator` (1) | accept, correct, reject, dispute, mark unreadable, correct own decisions, propose lexical entries | no — observations wait for an expert |
+| `expert` (2) | + verify training labels, supersede lower-authority decisions (incl. resolving inscription readings), freeze gold, approve models, migrate partitions; **approve lexical entries only when granted explicitly** (`approve_lexical_entry` is withheld by default — grant it to a Tamil historical linguist / epigraphist: `reviewer-add ... --permissions ...`) | yes |
 | `senior_expert` (3) | + manage the registry | yes |
 
 A registration may grant a subset of the role's permissions. Nobody registers themself, changes
