@@ -32,6 +32,8 @@ const build = (ARTS, MODE) => [
   {id: 'dataset', label: 'Open dataset', hint: 'page · gallery of artifacts', run: () => go('dataset')},
   {id: 'evidence', label: 'Open evidence', hint: 'page · references and claims', run: () => go('evidence')},
   {id: 'workflow', label: 'Open workflow', hint: 'page · stages and status', run: () => go('workflow')},
+  {id: 'learning', label: 'Open learning dashboard', hint: 'page · models, datasets, evaluation', run: () => go('learning')},
+  {id: 'review', label: 'Open review queue', hint: 'page · active-learning review', run: () => go('review')},
   {id: 'about', label: 'Open about', hint: 'page', run: () => go('about')},
   {id: 'mode', label: MODE === 'presentation' ? 'Switch to Research mode' : 'Switch to Presentation mode', hint: 'view',
    run: () => { const u = new URL(P.location.href); u.searchParams.set('mode', MODE === 'presentation' ? 'research' : 'presentation'); P.location.assign(u.toString()); }},

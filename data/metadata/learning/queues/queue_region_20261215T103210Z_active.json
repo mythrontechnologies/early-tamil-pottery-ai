@@ -1,0 +1,364 @@
+{
+  "config": {
+    "batch_size": 20,
+    "candidate_factor": 5,
+    "diversity": true,
+    "include_disputed": false,
+    "seed": 20261215,
+    "weights": {
+      "disagreement": 0.2,
+      "novelty": 0.25,
+      "rarity": 0.15,
+      "uncertainty": 0.4
+    }
+  },
+  "created_utc": "2026-12-15T10:32:10Z",
+  "dataset_type": "research",
+  "domain": "research",
+  "embedding_encoder": null,
+  "entries": [
+    {
+      "artifact_id": "WMC_KEELADI_MUS_CASE_26",
+      "item_id": "itm_b23b9ff096b4aa71f824",
+      "measured": {
+        "heuristic_score": 0.5114
+      },
+      "prediction_id": "prd_3c0d69f556754f07",
+      "rank": 1,
+      "reasons": [
+        "borderline proposal: heuristic score 0.51 is near the middle of its range"
+      ],
+      "score": 1.0,
+      "signals": {
+        "uncertainty": 1.0
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERDS_116",
+      "item_id": "itm_21fa1e90d976d559fd42",
+      "measured": {
+        "heuristic_score": 0.4776
+      },
+      "prediction_id": "prd_d788753def30444b",
+      "rank": 2,
+      "reasons": [
+        "borderline proposal: heuristic score 0.48 is near the middle of its range"
+      ],
+      "score": 0.985507,
+      "signals": {
+        "uncertainty": 0.9855
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SMALL_POTS_CASE",
+      "item_id": "itm_cf7fa94df65bfd42f65b",
+      "measured": {
+        "heuristic_score": 0.523
+      },
+      "prediction_id": "prd_0f9cc0f9e37940c9",
+      "rank": 3,
+      "reasons": [
+        "borderline proposal: heuristic score 0.52 is near the middle of its range"
+      ],
+      "score": 0.971014,
+      "signals": {
+        "uncertainty": 0.971
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SMALL_POTS_CASE",
+      "item_id": "itm_30817dc06aea6382687d",
+      "measured": {
+        "heuristic_score": 0.5251
+      },
+      "prediction_id": "prd_aa7c19cecd5746d0",
+      "rank": 4,
+      "reasons": [
+        "borderline proposal: heuristic score 0.53 is near the middle of its range"
+      ],
+      "score": 0.956522,
+      "signals": {
+        "uncertainty": 0.9565
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERDS_116",
+      "item_id": "itm_5d6e6e2f6dc477a67918",
+      "measured": {
+        "heuristic_score": 0.4662
+      },
+      "prediction_id": "prd_6f06380c9b3f465f",
+      "rank": 5,
+      "reasons": [
+        "borderline proposal: heuristic score 0.47 is near the middle of its range"
+      ],
+      "score": 0.942029,
+      "signals": {
+        "uncertainty": 0.942
+      }
+    },
+    {
+      "artifact_id": "WMC_GMC_ADICHANALLUR_LIDDED_URN",
+      "item_id": "itm_8b400f2b078fcd5a35d8",
+      "measured": {
+        "heuristic_score": 0.5465
+      },
+      "prediction_id": "prd_e468f4edf28c49bb",
+      "rank": 6,
+      "reasons": [
+        "borderline proposal: heuristic score 0.55 is near the middle of its range"
+      ],
+      "score": 0.927536,
+      "signals": {
+        "uncertainty": 0.9275
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_109",
+      "item_id": "itm_199cb3f2f501955761c4",
+      "measured": {
+        "heuristic_score": 0.448
+      },
+      "prediction_id": "prd_8808d15ab29e4127",
+      "rank": 7,
+      "reasons": [
+        "borderline proposal: heuristic score 0.45 is near the middle of its range"
+      ],
+      "score": 0.913043,
+      "signals": {
+        "uncertainty": 0.913
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_RED_SLIPPED_DISPLAY",
+      "item_id": "itm_c38285c59a69db96b4d7",
+      "measured": {
+        "heuristic_score": 0.5651
+      },
+      "prediction_id": "prd_44a509d74eb44978",
+      "rank": 8,
+      "reasons": [
+        "borderline proposal: heuristic score 0.57 is near the middle of its range"
+      ],
+      "score": 0.898551,
+      "signals": {
+        "uncertainty": 0.8986
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_RED_SLIPPED_DISPLAY",
+      "item_id": "itm_95dccdb65fb256fec6aa",
+      "measured": {
+        "heuristic_score": 0.5725
+      },
+      "prediction_id": "prd_c307fdf82da64ddc",
+      "rank": 9,
+      "reasons": [
+        "borderline proposal: heuristic score 0.57 is near the middle of its range"
+      ],
+      "score": 0.884058,
+      "signals": {
+        "uncertainty": 0.8841
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_DISPLAY_68",
+      "item_id": "itm_4e8283a272d6e1620144",
+      "measured": {
+        "heuristic_score": 0.5828
+      },
+      "prediction_id": "prd_b8d4271049bb4917",
+      "rank": 10,
+      "reasons": [
+        "borderline proposal: heuristic score 0.58 is near the middle of its range"
+      ],
+      "score": 0.869565,
+      "signals": {
+        "uncertainty": 0.8696
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_110",
+      "item_id": "itm_f426e498a58e6a00cc19",
+      "measured": {
+        "heuristic_score": 0.5836
+      },
+      "prediction_id": "prd_87f2213e50f744aa",
+      "rank": 11,
+      "reasons": [
+        "borderline proposal: heuristic score 0.58 is near the middle of its range"
+      ],
+      "score": 0.855072,
+      "signals": {
+        "uncertainty": 0.8551
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SMALL_POTS_CASE",
+      "item_id": "itm_1b7203a6e8ca347f22d9",
+      "measured": {
+        "heuristic_score": 0.5846
+      },
+      "prediction_id": "prd_e2681db92ec24edd",
+      "rank": 12,
+      "reasons": [
+        "borderline proposal: heuristic score 0.58 is near the middle of its range"
+      ],
+      "score": 0.84058,
+      "signals": {
+        "uncertainty": 0.8406
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_RED_SLIPPED_DISPLAY",
+      "item_id": "itm_523b154eb37f53e940c3",
+      "measured": {
+        "heuristic_score": 0.4072
+      },
+      "prediction_id": "prd_9fcc8521eda54611",
+      "rank": 13,
+      "reasons": [
+        "borderline proposal: heuristic score 0.41 is near the middle of its range"
+      ],
+      "score": 0.826087,
+      "signals": {
+        "uncertainty": 0.8261
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_108",
+      "item_id": "itm_6ca66d72fa8aa0d2273c",
+      "measured": {
+        "heuristic_score": 0.5961
+      },
+      "prediction_id": "prd_4820f97068074334",
+      "rank": 14,
+      "reasons": [
+        "borderline proposal: heuristic score 0.60 is near the middle of its range"
+      ],
+      "score": 0.811594,
+      "signals": {
+        "uncertainty": 0.8116
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_66",
+      "item_id": "itm_fd643e08e4b5861feb41",
+      "measured": {
+        "heuristic_score": 0.6057
+      },
+      "prediction_id": "prd_c2dfab679b0c4473",
+      "rank": 15,
+      "reasons": [
+        "borderline proposal: heuristic score 0.61 is near the middle of its range"
+      ],
+      "score": 0.797101,
+      "signals": {
+        "uncertainty": 0.7971
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SMALL_POTS_CASE",
+      "item_id": "itm_e5824ba12e4103e8a42d",
+      "measured": {
+        "heuristic_score": 0.6199
+      },
+      "prediction_id": "prd_9dde204665a14b6e",
+      "rank": 16,
+      "reasons": [
+        "borderline proposal: heuristic score 0.62 is near the middle of its range"
+      ],
+      "score": 0.782609,
+      "signals": {
+        "uncertainty": 0.7826
+      }
+    },
+    {
+      "artifact_id": "WMC_GMC_ADICHANALLUR_FOOTED_VESSEL",
+      "item_id": "itm_37799ebb787641fafbe7",
+      "measured": {
+        "heuristic_score": 0.6229
+      },
+      "prediction_id": "prd_d68eed0256d249a1",
+      "rank": 17,
+      "reasons": [
+        "borderline proposal: heuristic score 0.62 is near the middle of its range"
+      ],
+      "score": 0.768116,
+      "signals": {
+        "uncertainty": 0.7681
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SMALL_POTS_CASE",
+      "item_id": "itm_10c371da9b730c5632dc",
+      "measured": {
+        "heuristic_score": 0.3769
+      },
+      "prediction_id": "prd_c27b1dff2db847d5",
+      "rank": 18,
+      "reasons": [
+        "borderline proposal: heuristic score 0.38 is near the middle of its range"
+      ],
+      "score": 0.753623,
+      "signals": {
+        "uncertainty": 0.7536
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_SHERD_DISPLAY_68",
+      "item_id": "itm_df0038fa0e2504b0fd68",
+      "measured": {
+        "heuristic_score": 0.3514
+      },
+      "prediction_id": "prd_8b96c39d83eb4696",
+      "rank": 19,
+      "reasons": [
+        "highest combined priority; strongest signal: uncertainty (0.74)"
+      ],
+      "score": 0.73913,
+      "signals": {
+        "uncertainty": 0.7391
+      }
+    },
+    {
+      "artifact_id": "WMC_KEELADI_MUS_BROKEN_VESSEL_29",
+      "item_id": "itm_7e6218806b3bab59181f",
+      "measured": {
+        "heuristic_score": 0.6502
+      },
+      "prediction_id": "prd_3b81d929e608436b",
+      "rank": 20,
+      "reasons": [
+        "highest combined priority; strongest signal: uncertainty (0.72)"
+      ],
+      "score": 0.724638,
+      "signals": {
+        "uncertainty": 0.7246
+      }
+    }
+  ],
+  "excluded": {
+    "gold_test": 0,
+    "other_domain": 0,
+    "reviewed": 0
+  },
+  "format": "learning-queue-1.0.0",
+  "gold_artifacts_excluded": 0,
+  "model": {
+    "kind": "classical_proposals",
+    "version_id": "classical_proposals-1.0.0"
+  },
+  "pool_fingerprint": "837967ba0c559110c6c748cbe2f01ebfe1a77dd50cde96f33bdc5390660c9fee",
+  "pool_size": 70,
+  "signals_available": {
+    "disagreement": false,
+    "novelty": false,
+    "rarity": false,
+    "uncertainty": true
+  },
+  "statement": "A queue orders items for human review. Its scores are priorities, not readings or evidence.",
+  "strategy": "active",
+  "task": "region",
+  "verified_counts": {}
+}

@@ -71,3 +71,9 @@ desktop.ini
 !.env.example
 *.key
 credentials.json
+
+# Append-only ledger runtime files (src/integrity.py): the cross-process write lock and the
+# journal of an append in progress. Never data; never committed.
+*.jsonl.lock
+*.jsonl.pending
+*.jsonl.pending.tmp

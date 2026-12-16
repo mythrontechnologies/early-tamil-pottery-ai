@@ -204,6 +204,72 @@ def thumbnail_b64(image_path: str, size: int = 520) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-__all__ = ["artifacts", "knowledge", "overview", "records", "short_attribution", "store", "synthetic_checkpoint",
+# --------------------------------------------------------------------------- learning (src.learning)
+
+
+def learning_paths(domain: str) -> Any:
+    """The learning store of a domain. ``ETPAI_LEARNING_ROOT`` relocates it (tests)."""
+    from src.learning import LearningPaths
+
+    root = os.environ.get("ETPAI_LEARNING_ROOT")
+    return LearningPaths.for_domain(domain, root) if root else LearningPaths.for_domain(domain)
+
+
+def learning_catalog(domain: str) -> Any:
+    from src.learning.catalog import load_catalog
+
+    return load_catalog(learning_paths(domain))
+
+
+def learning_status(domain: str) -> dict[str, Any]:
+    return _learning_status(domain, os.environ.get("ETPAI_LEARNING_ROOT", ""))
+
+
+def clear_learning_cache() -> None:
+    """Forget cached learning status (after a decision or a new queue is written)."""
+    _learning_status.clear()
+
+
+@st.cache_data(ttl=20, show_spinner="Reading the learning records…")
+def _learning_status(domain: str, root: str) -> dict[str, Any]:
+    """Cached per (domain, store root): a relocated store never sees another store's cache."""
+    from src.learning.service import status
+
+    return status(learning_paths(domain))
+
+
+def learning_experiments() -> dict[str, Any] | None:
+    return _learning_experiments(os.environ.get("ETPAI_LEARNING_EXPERIMENTS", ""))
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _learning_experiments(root: str) -> dict[str, Any] | None:
+    from src.learning.simulate import EXPERIMENTS_DIR, latest_report
+
+    return latest_report(Path(root) if root else EXPERIMENTS_DIR)
+
+
+@st.cache_data(max_entries=128, show_spinner=False)
+def region_views(image_path: str, x: float, y: float, w: float, h: float, size: int = 640) -> tuple[bytes, bytes]:
+    """(photograph with the region outlined, enlarged crop) as PNG bytes. The stored file is only read."""
+    from PIL import ImageDraw
+
+    from src.learning.items import crop_rect, load_gray
+
+    with Image.open(image_path) as src:
+        im = ImageOps.exif_transpose(src).convert("RGB")
+    W, H = im.size
+    im.thumbnail((size, size))
+    k = im.size[0] / W
+    d = ImageDraw.Draw(im)
+    d.rectangle((x * W * k, y * H * k, (x + w) * W * k, (y + h) * H * k), outline=(230, 120, 60), width=max(2, size // 200))
+    a, b = io.BytesIO(), io.BytesIO()
+    im.save(a, format="PNG")
+    Image.fromarray(crop_rect(load_gray(image_path), {"x": x, "y": y, "width": w, "height": h}, 192)).save(b, format="PNG")
+    return a.getvalue(), b.getvalue()
+
+
+__all__ = ["artifacts", "clear_learning_cache", "knowledge", "learning_catalog", "learning_experiments", "learning_paths", "learning_status",
+           "overview", "records", "region_views", "short_attribution", "store", "synthetic_checkpoint",
            "synthetic_classifier", "synthetic_demo_default", "synthetic_images", "synthetic_pipeline", "thumbnail_b64",
            "workflow"]

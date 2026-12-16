@@ -81,11 +81,53 @@ graffiti or any archaeological category.
 
 ---
 
+## Hybrid self-learning (2026-12)
+
+`src/learning/` adds a controlled learning loop on top of everything above: **self-supervised**
+visual representations from unlabelled photographs, **active learning** that asks a person about the
+most useful items (and says why), and **gated, versioned, reversible** incremental training. A model's
+prediction is never a label: only a registered expert's decision on the **Review** page makes
+training data, and a model can never review its own output. Phase 10 made these guarantees enforced and
+tested (reviewer registry, cumulative gold set, data-exposure manifests, gold-isolated active learning,
+inherited partitions, fresh-gate promotion, crash-safe ledgers; see [`IMPLEMENTATION_STATUS`](docs/IMPLEMENTATION_STATUS.md)).
+Phase 10.2 added one transitive exposure authority with a versioned near-duplicate graph (late links
+invalidate older evaluations), verifiable evaluation evidence for promotion (the gate is recomputed and
+the metrics re-computed from the weights; SHA-256 fingerprints, not signatures), a bootstrap that is
+refused once any research activity exists (recovery is a recorded two-step procedure; clone conflicts
+are detected), recovery that preserves every unexpected byte, reviewer-registry provenance in every
+decision and dataset snapshot, and queue / backup manifests. Identity is still **not authenticated**,
+qualifications are **not verified**, and ledgers are **not** protected across machines (writes to
+network locations are refused).
+Abstention is low-confidence abstention, not open-set (unknown-class) recognition.
+
+| | |
+|---|---|
+| Real data now | 70 classical region proposals on the 34 photographs, queued for expert review; an SSL encoder trained on their patches. **0 verified signs → no real recognition model; `python -m src.learning train` exits 3 (awaiting data).** |
+| Synthetic validation | SSL init lifts accuracy at 1 training label per class 0.38 → 0.50 (3 seeds; model selection still used 410 labelled validation items, so not an independent few-label result); active selection 0.80 vs 0.65 random at 48 labels but behind at 144 (one run each: exploratory); naive fine-tuning on new classes is rejected by the gate for forgetting, replay and retraining both keep old classes (one seed). SYNTHETIC — NOT ARCHAEOLOGICAL EVIDENCE ([`EVALUATION_GUIDE.md`](docs/EVALUATION_GUIDE.md)). |
+| App | **Learning** (dashboard, model evaluation, synthetic experiments) and **Review** (queue + decisions) pages |
+
+```powershell
+python -m src.learning status                     # items, states, dataset versions, models, gold set
+python -m src.learning propose                    # classical region proposals (ai_prediction)
+python -m src.learning reviewers                  # the reviewer registry (bootstrap / recovery once, then reviewer-add)
+python -m src.learning project-status             # may the registry be started? any clone conflict?
+python -m src.learning ssl --domain research      # self-supervised encoder on unlabelled patches
+python -m src.learning queue --task region        # active-learning queue with reasons
+python -m src.learning dataset --task glyph --commit ; python -m src.learning train --task glyph --operator <id>
+python -m src.learning promote --version <v> --approver <id>   # re-verifies the evidence; or: reject / rollback
+python -m src.learning integrity-check            # ledgers, recovery holds / incidents, queues, backups
+python -m src.learning experiments                # SYNTHETIC experiments A-C (~17 min on an RTX 4050)
+```
+
+Guides: [`TRAINING_GUIDE`](docs/TRAINING_GUIDE.md) · [`DATASET_GUIDE`](docs/DATASET_GUIDE.md) ·
+[`EVALUATION_GUIDE`](docs/EVALUATION_GUIDE.md) · [`IMPLEMENTATION_STATUS`](docs/IMPLEMENTATION_STATUS.md) ·
+[`ARCHITECTURE`](docs/ARCHITECTURE.md) (pipeline diagram, invariants 16-24).
+
 ## Run it
 
 ```powershell
 .\scripts\setup.ps1                 # once (add -Cpu for CPU-only); Linux: scripts/setup.sh
-.\scripts\start_app.ps1             # http://localhost:8501  (all seven pages)
+.\scripts\start_app.ps1             # http://localhost:8501  (all nine pages)
 .\scripts\start_api.ps1             # http://127.0.0.1:8765  (GET /health, POST /analyze)
 python -m src.inference analyze photo.jpg     # the same analysis on the command line
 python -m src.workflow status                 # every stage, raw data -> evaluation, and the next step

@@ -19,7 +19,8 @@ async page => {
   const BASE = '__BASE__';
   const browser = page.context().browser();
   const PAGES = [['analysis', '/analysis'], ['annotation', '/annotation'], ['dataset', '/dataset'],
-                 ['evidence', '/evidence'], ['workflow', '/workflow'], ['about', '/about'], ['overview', '/']];
+                 ['evidence', '/evidence'], ['workflow', '/workflow'], ['learning', '/learning'],
+                 ['review', '/review'], ['about', '/about'], ['overview', '/']];
   const ROUTE = [...PAGES, ...PAGES.slice(0, -1).reverse()];        // forward, then back: every neighbour pair
   const VIEWPORTS = [[390, 844, true], [768, 1024, true], [1280, 800, false]];
   const SCALES = [100, 125, 150, 175, 200];

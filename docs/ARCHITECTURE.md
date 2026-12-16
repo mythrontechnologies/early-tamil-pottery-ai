@@ -40,11 +40,21 @@ src/
                   pipeline (8 timed stages), demo, benchmark; guards used by E6 / N17 / P0
   integrity.py    hash-chained ledgers for every append-only file
   workflow.py     the 11-stage data workflow, checked in order
+  learning/       HYBRID SELF-LEARNING (2026-12): items, prediction / review ledgers (L1-L12), verified-label
+                  view, versioned datasets + frozen gold test + replay, SSL (SimCLR), recogniser (top-k,
+                  calibration, abstention), active learning, incremental training + gate, model registry
+                  (promote / reject / rollback), synthetic experiments, CLI (python -m src.learning)
+  preprocessing/variants.py   reproducible OpenCV variants (bilateral / gaussian / CLAHE / thresholds /
+                  morphology / Canny) saved with config digests; never under data/raw
+  detection/proposals.py      classical inscription-region proposals (ai_prediction) + geometry
+                  correction (perspective rectification, deskew)
   console.py      UTF-8 console set-up for every CLI
 app/
   main.py         Streamlit entry: top navigation over seven pages
   analyze.py      Analysis workstation with a DATA MODE switch: Real Research (2D / 2.5D stage, findings
                   panel, evidence chain; layers drawn apart) or Synthetic Demonstration (ui/synthetic_demo.py)
+  views/learning.py  Learning dashboard, model evaluation, synthetic experiments (read-only)
+  views/review.py    Active-learning review queue; records decisions through the validated review ledger
   annotate.py     Annotation lab (stage + form + provenance/revision history); widgets, keys, save logic unchanged
   views/          Overview (hero + WebGL illustrative sherd), Dataset (plinths + Artifact Inspector),
                   Evidence (claim trails), Workflow (journey), About
@@ -105,6 +115,103 @@ real / unregistered image ──X── synthetic pipeline (never applied)
     resolves; they stay current. A later annotation makes it stale (status returns to `disputed`).
 15. **No near-copy across splits.** A photograph within 6 dHash bits of another artifact's photograph blocks the
     split until a human merges or clears the pair.
+
+16. **A model never labels its own output.** Predictions are `ai_prediction` in their own ledger; a review by a
+    model, an `ai`/`model:`/`bot` id or role `ai_model` is refused (L2); nobody accepts a prediction of a model they
+    trained, ran or approved (L13); only a registered expert's accept / correct (or an expert-reviewed expert
+    annotation) makes an item training data. Disputed and unreadable items are never forced into a label.
+17. **Reviewers are authorised by a registry, not by what they type** (Phase 10). Research decisions need a
+    registered, active reviewer whose registered role holds the decision's permission (L15); registry changes are
+    hash-chained events by a `manage_registry` holder. Supersession: own decisions, or a lower-authority reviewer's;
+    never an equal or higher one's. One current decision per reviewer and item (L14). Every decision is kept.
+    The registry authorises; it does not authenticate (no login), and qualifications are recorded, unverified
+    statements. The first administrator comes only from a one-time, acknowledged, trust-on-first-use bootstrap that
+    is refused once ANY research activity exists (models, predictions, snapshots, queues, evaluations, training
+    runs, a trace of an earlier registry ...); a project with activity is started by a recorded two-step recovery
+    procedure. A random project instance id in `project.jsonl` and in the bootstrap event makes a merge of two
+    independently started clones detectable; while such a conflict exists, no research decision is accepted
+    (`src/learning/project.py`, Phase 10.2). Every research decision carries its decision-time authorisation
+    (registry chain head, role, permissions), so a later role change never alters an earlier decision's authority;
+    a decision without it never makes training data, and snapshots record and re-verify it.
+18. **Gold test data is cumulative and isolated.** The gold set is the union of all freezes (it never shrinks).
+    A freeze judges exposure over each artifact's near-duplicate group (transitive) and refuses unknown artifacts,
+    missing / altered photographs, groups used for training or validation or seen by a supervised model, links to
+    gold, and missing or incomplete exposure manifests; SSL-only exposure needs an explicit, recorded
+    acknowledgement, and acknowledged artifacts are never part of a clean gold result. Gold is excluded from SSL, from every active-learning input
+    (pool, rarity, embeddings, predictions) and from model selection; gold metrics exclude what the model saw.
+    **One exposure authority** (`src/learning/exposure.py`, Phase 10.2) answers every "is this clean?" question -
+    gold freezing, gold scoring, SSL eligibility, training eligibility, promotion - over the same transitive
+    near-duplicate graph. The graph is fingerprinted, versioned (`duplicate_graphs.jsonl`) and only ever grows; a
+    late link appends `invalidated` events for evaluations made under an older graph, and no clean score is
+    reported from them.
+19. **Partitions are artifact-level and inherited.** Each snapshot records every artifact's partition and the next
+    inherits it; a link across partitions or into gold is a `PartitionConflict` until a reviewed migration is recorded;
+    snapshots are fingerprinted over entries, regions, assignments, settings, parent and migrations.
+20. **Model updates are gated, fresh and reversible.** Candidates are gated on validation against their parent
+    (old-class regression, calibration). Promotion needs a passed gate *against the model that is current now*
+    (`regate` otherwise), complete evidence, a registered approver who did not operate the run, and (research) a
+    `real_archaeological` model; the checks and the append are one atomic step under the registry lock; rollback is
+    a named event. **A gate verdict passed in by a caller is not evidence** (Phase 10.2): promotion re-derives every
+    reference of the pipeline's evaluation record (`evaluations.jsonl`: weights file + fingerprint, parent, snapshot,
+    gold set, graph, exposure, configuration, evaluator), recomputes the gate from its metrics, and requires that the
+    metrics were re-computed from the weights (`verify-evaluation`). These are SHA-256 fingerprints, not signatures:
+    forgery by code that can write the ledgers is detectable (`audit-promotions`), not prevented.
+21. **Data domain and exposure are recorded for every model and encoder.** Research training refuses synthetic,
+    mixed, unknown or unregistered encoders, and encoders whose exposure is missing, incomplete, inconsistent with
+    the weights file or unverifiable against its source, unless an approved experiment is named; such models are `mixed`, reported
+    separately and never promotable. Exposure (images, artifacts, dataset version) is inherited and only ever added.
+22. **Ledger writes are serialised and crash-safe, and recovery keeps the evidence.** A cross-process lock plus a
+    write-ahead journal that records the bytes being appended: concurrent appends never interleave; readers that
+    decide anything read under the same lock (`read_consistent`); an interrupted append is rolled back only after its
+    trailing bytes are saved as a hashed recovery artifact and an incident is recorded in a separate ledger
+    (`_recovery/incidents.jsonl`); bytes that are not the append's own, or a corrupt journal, put the file on a
+    recovery hold until a named person decides; a hand-added line is still tampering. The lock is per machine:
+    appends to network locations are refused by default, and divergent copies are compared and preserved side by
+    side, never concatenated (Phase 10.2).
+24. **Files outside the ledgers have manifests.** Every review queue is recorded (path, SHA-256, size, sources) in
+    the hash-chained `queue_manifests.jsonl`; backups carry a `<backup>.manifest.json`; `integrity-check` reports
+    missing, changed and additional files (Phase 10.2).
+23. **Abstention is not open-set recognition.** The recogniser abstains below a validated max-probability threshold
+    (`abstained_low_confidence`); it does not detect unknown classes, and says so in every prediction.
+
+## Hybrid learning pipeline (src/learning, 2026-12)
+
+```
+ARTIFACT IMAGE ─► provenance (records + SHA-256) ─► quality (preprocessing.quality) ─► OpenCV variants
+      │                                                                                     │
+      │                       region proposals (detection.proposals, ai_prediction) ◄───────┘
+      │                                 │            geometry: rectify_quad / deskew
+      ▼                                 ▼
+ SSL encoder (unlabelled patches) ─► embeddings ──┐        items (region | glyph) ◄── human annotations
+                                                   ▼                     │
+                     recogniser: top-k, calibrated or labelled raw, low-confidence abstention (not open-set)
+                                                   │  (AI observation; reasoning / lexicon unchanged:
+                                                   │   a lexicon never rewrites a visual reading)
+                          confidence / uncertainty │
+                    ┌──────────────────────────────┴──────────────────────┐
+            high-confidence candidate                        uncertain / novel / rare
+                    └──────────► ACTIVE-LEARNING QUEUE (reasons) ◄─────────┘
+                                          │
+                             EXPERT REVIEW (Review page, L1-L12)
+                                          │
+                         VERIFIED LABEL VIEW (labels.py) ─► DATASET VERSION (gold isolated)
+                                          │
+                       INCREMENTAL TRAINING (from_scratch | replay | naive)
+                                          │
+                      VALIDATION + REGRESSION GATE ─► PROMOTE (human) | REJECT
+                                          │
+                                NEW MODEL VERSION (registry; rollback)
+```
+
+Research and synthetic material live in separate roots (`LearningPaths`); synthetic "experts" are a
+simulated oracle and every synthetic output carries the SYNTHETIC marker.
+
+Integrity modules (Phase 10 - 10.2): `exposure.py` (the near-duplicate graph and the one exposure
+authority), `evaluation.py` (evaluation evidence, verification, invalidation), `gating.py` (the gate,
+torch-free, so the registry can recompute it), `registry.py` (promotion checks under the lock),
+`reviewers.py` + `project.py` (authorisation, bootstrap, recovery, clone conflicts), `manifests.py`
+(queue and backup manifests) and `src/integrity.py` (hash chains, locking, evidence-preserving
+recovery, divergence comparison).
 
 ## Extension points
 

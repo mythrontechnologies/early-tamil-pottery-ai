@@ -2,10 +2,10 @@
 
     streamlit run app/main.py
 
-Seven pages in a top navigation: Overview, Analysis, Annotation, Dataset, Evidence, Workflow,
-About. Analysis and the annotation tool keep their own files (and can run alone); the other
-pages live in app/views/. Everything is read-only except the annotation tool, which appends to
-the annotation store through its validated, ledger-chained API.
+Nine pages in a top navigation: Overview, Analysis, Annotation, Dataset, Evidence, Workflow,
+Learning, Review, About. Analysis and the annotation tool keep their own files (and can run alone); the other
+pages live in app/views/. Everything is read-only except the annotation tool and the Review page, which
+append to the annotation store / review ledger through their validated, ledger-chained APIs.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ pages = st.navigation([
     st.Page("views/dataset.py", title="Dataset", url_path="dataset"),
     st.Page("views/evidence.py", title="Evidence", url_path="evidence"),
     st.Page("views/workflow.py", title="Workflow", url_path="workflow"),
+    st.Page("views/learning.py", title="Learning", url_path="learning"),
+    st.Page("views/review.py", title="Review", url_path="review"),
     st.Page("views/about.py", title="About", url_path="about"),
 ], position="top")
 # No icons in the navigation: Streamlit renders Material icons as ligature text, which screen

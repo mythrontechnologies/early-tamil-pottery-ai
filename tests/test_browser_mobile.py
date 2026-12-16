@@ -272,11 +272,11 @@ def test_keyboard_fallbacks_motion_and_performance(app_url, tmp_path):
 
 
 def test_every_page_fits_and_renders_at_every_text_size(app_url, tmp_path):
-    """Milestone 11: Overview, Annotation, Dataset, Evidence, Workflow and About at phone (390), tablet (768)
-    and desktop (1280) width, text at 100-200 %: no horizontal overflow, no Streamlit exception, a heading."""
+    """Milestone 11 (+ Phase 10: Learning and Review): every page at phone (390), tablet (768) and desktop
+    (1280) width, text at 100-200 %: no horizontal overflow, no Streamlit exception, a heading."""
     cases = run_probe("pages.js", app_url, tmp_path)
     for vp in ("390x844", "768x1024", "1280x800"):
-        for page in ("overview", "annotation", "dataset", "evidence", "workflow", "about"):
+        for page in ("overview", "annotation", "dataset", "evidence", "workflow", "learning", "review", "about"):
             for scale in ("100%", "125%", "150%", "175%", "200%"):
                 assert f"{vp} {page} @{scale}" in cases
     broken = {c: m for c, m in cases.items() if m["exception"] or not m["heading"]}
@@ -291,7 +291,7 @@ def test_view_mode_is_kept_across_in_app_navigation(app_url, tmp_path):
     run crashed in boot() ("'NoneType' object has no attribute 'lower'"), and so did clicking the selected mode.
     The other probes load each page fresh (one session per page), so they could not see it."""
     r = run_probe("navigation.js", app_url, tmp_path)
-    pages = ("analysis", "annotation", "dataset", "evidence", "workflow", "about", "overview")
+    pages = ("analysis", "annotation", "dataset", "evidence", "workflow", "learning", "review", "about", "overview")
     for vp in ("390x844", "768x1024", "1280x800"):
         assert r["first_load"][vp] == "Research"                                   # fresh session: the default
         assert r["deselect"][vp] == {"shown": "Research", "exception": 0}          # cannot be emptied
