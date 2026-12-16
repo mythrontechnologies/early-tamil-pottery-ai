@@ -8,9 +8,18 @@ They share one result layout (extracted / supplied text, modern Tamil, English, 
 The nine research pages - Overview, Analysis, Annotation, Dataset, Evidence, Workflow, Learning, Review,
 About - are kept unchanged in a secondary "Research & Review" menu, with the collaborative Inscription
 review page beside them (out of the way of the reading interface). Analysis and the annotation tool keep their own files (and can run
-alone); the other pages live in app/views/. Everything is read-only except the annotation tool and the
-Review page, which append to the annotation store / review ledger through their validated, ledger-chained
-APIs.
+alone); the other pages live in app/views/.
+
+Three pages write data, each through its validated API; every other page, Image Mode and Text Mode
+included, is read-only:
+
+* Annotation appends to the annotation store (ledger-chained).
+* Review appends reviewers' decisions to the research review ledger (src.learning.service.record_review), and its
+  "Build a new queue" button writes a new active-learning queue file.
+* Inscription review appends reading proposals (with their comments), agree / disagree positions and resolutions
+  to the append-only, hash-chained inscription-review ledger (inscription_reviews.jsonl, src.epigraphy.review).
+  Only registered, active reviewers act, each action needing its permission in the reviewer registry; identity
+  is selected on the page, not authenticated.
 """
 
 from __future__ import annotations
