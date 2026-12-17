@@ -66,9 +66,10 @@ REGISTRY_SCHEMA_VERSION = "1.0.0"
 ROLES: dict[str, int] = {"project_annotator": 1, "expert": 2, "senior_expert": 3}
 #: Roles whose accept / correct decisions can make an item training data (with the permission).
 VERIFYING_ROLES = ("expert", "senior_expert")
-_ANNOTATOR = ("accept", "correct", "reject", "dispute", "mark_unreadable", "supersede_own", "propose_lexical_entry")
+_ANNOTATOR = ("accept", "correct", "reject", "dispute", "mark_unreadable", "supersede_own", "propose_lexical_entry",
+              "propose_sign_entry")
 _EXPERT = (*_ANNOTATOR, "verify_training_label", "supersede_lower", "freeze_gold", "approve_model", "migrate_partition",
-           "approve_lexical_entry")
+           "approve_lexical_entry", "approve_sign_entry", "verify_source", "independent_review", "coordinate_review")
 ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "project_annotator": _ANNOTATOR,
     "expert": _EXPERT,
@@ -78,7 +79,7 @@ PERMISSIONS = tuple(dict.fromkeys(p for ps in ROLE_PERMISSIONS.values() for p in
 #: Permissions a role CAN hold but that are not granted by default: they must be named explicitly at
 #: registration / role change. Approving historical lexical entries should go to a Tamil historical
 #: linguist or epigraphist, not to every expert (src/epigraphy/lexicon.py).
-DEFAULT_WITHHELD = ("approve_lexical_entry",)
+DEFAULT_WITHHELD = ("approve_lexical_entry", "approve_sign_entry", "coordinate_review")
 #: Review decision -> the permission it needs.
 DECISION_PERMISSION = {"accepted": "accept", "corrected": "correct", "rejected": "reject", "disputed": "dispute",
                        "unreadable": "mark_unreadable"}
@@ -177,7 +178,7 @@ class ReviewerRegistry:
         return st, {"registry_fingerprint": head, "registry_events": len(evs),
                     "reviewer_event_refs": [i + 1 for i, e in enumerate(evs) if e["reviewer_id"] == r.reviewer_id],
                     "reviewer_id": r.reviewer_id, "role": r.role, "permissions": list(r.permissions),
-                    "active": r.active, "identity": "selected_unauthenticated",
+                    "active": r.active, "identity": self._identity(reviewer_id),
                     "qualification_status": QUALIFICATION_STATUS}
 
     @staticmethod
@@ -200,14 +201,25 @@ class ReviewerRegistry:
                     r.active = True
         return out
 
+    def _identity(self, actor: Any) -> str:
+        from src.governance import auth, policy
+
+        if policy.is_protected(self.path) and isinstance(actor, auth.Principal):
+            auth.verify(actor, self.paths)
+            return "authenticated_session"
+        return "selected_unauthenticated"
+
     def get(self, reviewer_id: str) -> Reviewer | None:
         return self.state().get(reviewer_id.strip())
 
     def require(self, reviewer_id: str, permission: str) -> Reviewer:
         """The active reviewer holding ``permission``, or ReviewerError saying why not. Refused while the
         project record and the registry conflict (e.g. two independently started clones were merged)."""
+        from src.governance.auth import require_authenticated
+
         from .project import project_problems
 
+        require_authenticated(self.path, reviewer_id, self.paths)     # protected store: a session, never a typed id
         evs = self.events()
         conflicts = project_problems(self.paths, evs)
         if conflicts:
@@ -252,14 +264,28 @@ class ReviewerRegistry:
         acknowledgement, and only on a project with NO research activity - or, with ``recovery``
         (``{"request_id", "inventory_fingerprint", "reviewed_by", "reference"}``), through the recorded
         recovery procedure (:mod:`src.learning.project`)."""
-        from .project import check_recovery, inventory_fingerprint, record_initialization, research_activity
+        from .project import (
+            check_recovery,
+            interrupted_initialization,
+            inventory_fingerprint,
+            record_initialization,
+            research_activity,
+        )
 
         if self.paths.domain != "research":
             raise ReviewerError("the reviewer registry is for research decisions")
         if acknowledge_unauthenticated is not True:
             raise ReviewerError("bootstrap needs acknowledge_unauthenticated=True (--i-understand-unauthenticated): "
                                 + BOOTSTRAP_STATEMENT)
+        from src.governance import auth, policy
+
+        protected = policy.is_protected(self.path)
         rid = self._valid_id(reviewer_id)
+        if protected:
+            if recovery is None:
+                raise ReviewerError("this research store is initialised only by the two-person procedure: a recovery "
+                                    "request, its approval by a second authenticated person, then the bootstrap")
+            auth.verify(reviewer_id, self.paths, kinds=("bootstrap",))     # the administrator, authenticated
         if not qualification.strip() or not reference.strip() or not reason.strip():
             raise ReviewerError("a bootstrap records the administrator's stated qualification, a reference and a reason")
         with self._locked():
@@ -278,16 +304,17 @@ class ReviewerRegistry:
                 init = record_initialization(self.paths, administrator=rid, mode="ordinary", activity=activity)
                 source, extra = "bootstrap", {}
             else:
-                req = check_recovery(self.paths, recovery, rid)
+                req = check_recovery(self.paths, recovery, rid, require_approval=protected)
                 activity = research_activity(self.paths, include_project=False)
-                init = record_initialization(self.paths, administrator=rid, mode="recovery", activity=activity,
-                                             recovery=recovery)
+                # an initialisation interrupted before the registry line was written is completed, not repeated
+                init = interrupted_initialization(self.paths, recovery) or record_initialization(
+                    self.paths, administrator=rid, mode="recovery", activity=activity, recovery=recovery)
                 source = "bootstrap_recovery"
                 extra = {"recovery": {"request_id": req["request_id"], "requested_by": req["requested_by"],
                                       "reviewed_by": str(recovery["reviewed_by"]).strip(),
                                       "reference": str(recovery["reference"]).strip(),
                                       "inventory_fingerprint": inventory_fingerprint(activity)}}
-            return self._append({"event": "registered", "reviewer_id": rid, "role": "senior_expert",
+            rec = self._append({"event": "registered", "reviewer_id": rid, "role": "senior_expert",
                                  "qualification": qualification.strip(), "qualification_status": QUALIFICATION_STATUS,
                                  "permissions": list(ROLE_PERMISSIONS["senior_expert"]),
                                  "authorization": {"granted_by": rid, "reference": reference.strip()},
@@ -295,6 +322,9 @@ class ReviewerRegistry:
                                  "project_instance_id": init["project_instance_id"],
                                  "trust": "trust_on_first_use_unauthenticated", "statement": BOOTSTRAP_STATEMENT,
                                  **extra})
+        if protected:
+            auth.promote_bootstrap_credential(self.paths, rid)
+        return rec
 
     def _append(self, event: dict[str, Any]) -> dict[str, Any]:
         rec = {"registry_schema_version": REGISTRY_SCHEMA_VERSION, "domain": self.paths.domain,

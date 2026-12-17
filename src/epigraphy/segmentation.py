@@ -20,6 +20,7 @@ of historical correctness.
 from __future__ import annotations
 
 import io
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -42,9 +43,23 @@ def grapheme_regions(sha256: str, paths: Any = None) -> list[Any]:
     return [it for it in cat.items.values() if it.task == "glyph" and it.image_sha256 == sha256]
 
 
+def marked_regions(sha256: str, paths: Any = None) -> list[Any]:
+    """Sign regions a person marked in the workbench, in reading order (human or confirmed marks only)."""
+    from src.learning import LearningPaths
+    from src.workbench.marks import Marks
+
+    from .lexicon import EpigraphyPaths
+
+    marks = Marks(EpigraphyPaths(paths or LearningPaths.for_domain("research"))).signs_in_order(sha256)
+    return [SimpleNamespace(item_id=m["mark_id"], artifact_id=m["artifact_id"], image_id=m["image_id"],
+                            region=m["box"], ordered=True) for m in marks]
+
+
 def classify(gray: np.ndarray, items: list[Any], model: dict[str, Any], paths: Any = None) -> list[dict[str, Any]]:
     """Recognise each region's crop with the promoted model; graphemes in reading order."""
     from pathlib import Path
+
+    import torch
 
     from src.learning import LearningPaths
     from src.learning.items import crop_rect
@@ -56,9 +71,11 @@ def classify(gray: np.ndarray, items: list[Any], model: dict[str, Any], paths: A
     w = Path(model["weights"])
     bundle = load_recognizer(w if w.is_absolute() else paths.models.parent / w, model["fingerprint"])
     px = int(bundle.meta.get("input_px", 64))
-    ordered = sorted(items, key=lambda it: (it.region["x"], it.region["y"]))
+    # marks arrive already in the order a person recorded; catalogue items are ordered by position
+    ordered = list(items) if all(getattr(it, "ordered", False) for it in items) \
+        else sorted(items, key=lambda it: (it.region["x"], it.region["y"]))
     crops = np.stack([crop_rect(gray, it.region, px) for it in ordered]) if ordered else np.zeros((0, px, px))
-    preds = predict(bundle, crops, k=3, mc_samples=0)
+    preds = predict(bundle, crops, k=3, mc_samples=0)     # leaves the model on the CPU
     score_kind = "calibrated_probability" if bundle.calibrated else "uncalibrated_softmax"
     out = []
     for i, (it, pr) in enumerate(zip(ordered, preds, strict=True)):
@@ -73,6 +90,9 @@ def classify(gray: np.ndarray, items: list[Any], model: dict[str, Any], paths: A
                     "image_id": it.image_id, "region": dict(it.region),
                     "position": i, "candidates": cands, "score_kind": score_kind, "uncertainty": unc,
                     "provenance": "ai_prediction", "model_version": model["version_id"]})
+    del bundle                                             # loaded per photograph, never kept resident
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return out
 
 
@@ -81,7 +101,8 @@ def graphemes_from_image(blob: bytes, analysis: dict[str, Any], model: dict[str,
     from PIL import Image, ImageOps
 
     sha = (analysis.get("image") or {}).get("sha256")
-    items = grapheme_regions(sha, paths) if sha and (analysis.get("image") or {}).get("registered") else []
+    registered = bool(sha and (analysis.get("image") or {}).get("registered"))
+    items = (marked_regions(str(sha), paths) or grapheme_regions(str(sha), paths)) if registered else []
     if not items:
         return {"text": None, "reason": NO_REGIONS, "graphemes": [], "model": model["version_id"]}
     with Image.open(io.BytesIO(blob)) as im:

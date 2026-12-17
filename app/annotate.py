@@ -101,19 +101,37 @@ if not by_artifact:
     st.stop()
 
 # -- annotator ---------------------------------------------------------------------------
+from ui import data as ui_data
+from ui.auth_ui import reviewer_gate
+
+from src.learning.reviewers import ReviewerRegistry
+
+auth_paths = ui_data.learning_paths("research")
+protected, principal = reviewer_gate(auth_paths, store.path)
+reviewer = ReviewerRegistry(auth_paths).get(str(principal)) if principal is not None else None
 with st.sidebar:
     st.header("Annotator")
-    annotator_id = st.text_input("Annotator id", key="annotator_id",
-                                 help="A stable id, e.g. initials. Required to save.")
+    if protected:
+        # identity and authority come from the signed-in session and the registry, never from a form field
+        annotator_id = str(principal or "")
+        st.markdown(f"**Annotator:** `{annotator_id or 'not signed in'}`")
+    else:
+        annotator_id = st.text_input("Annotator id", key="annotator_id",
+                                     help="A stable id, e.g. initials. Required to save.")
     prov_labels = {"project_annotation": "Project annotator (my own examination)",
                    "source_information": "Transcribing a published source (cite it)",
                    "expert_annotation": "Expert (qualified archaeologist / epigraphist)"}
+    if protected and not (reviewer and reviewer.can("verify_training_label")):
+        prov_labels.pop("expert_annotation")             # the expert tier is granted by the registry only
     provenance_type = st.radio("I am recording", list(prov_labels), format_func=prov_labels.get)
     qualification = ""
     adjudicating = False
     if provenance_type == "expert_annotation":
-        qualification = st.text_input("Qualification and affiliation (required for experts)")
-        adjudicating = st.checkbox("I am ADJUDICATING disagreeing annotations", value=False,
+        if protected:
+            qualification = reviewer.qualification if reviewer else ""
+        else:
+            qualification = st.text_input("Qualification and affiliation (required for experts)")
+        adjudicating = (not protected or bool(reviewer and reviewer.can("supersede_lower"))) and st.checkbox("I am ADJUDICATING disagreeing annotations", value=False,
                                    help="Read the other annotations of this artifact, then record your own "
                                         "decision. The annotations you resolve are kept and stay visible.")
     pilot: Pilot | None
@@ -386,7 +404,9 @@ with tab_annotate:
             submitted = st.form_submit_button("Save annotation (append)")
 
         if submitted:
-            if not annotator_id.strip():
+            if protected and principal is None:
+                st.error("Not saved: sign in as a registered reviewer. Nothing can be recorded without a session.")
+            elif not annotator_id.strip():
                 st.error("Annotator id is required.")
             else:
                 values = dict(
@@ -414,7 +434,7 @@ with tab_annotate:
                 if mine:
                     values["supersedes"] = mine[-1]["annotation_id"]
                 try:
-                    saved = store.append(build_annotation(values))
+                    saved = store.append(build_annotation(values), actor=principal)
                     st.success(f"Saved {saved['annotation_id']}"
                                + (f" (supersedes {saved['supersedes']})" if saved["supersedes"] else ""))
                 except AnnotationRejected as exc:

@@ -29,7 +29,8 @@ async page => {
   const TEXT = 'ka[UNCLEAR LETTER]ṉ [ALTERNATIVE: pa / ma] [UNCLEAR WORD]';
   const RESEARCH = [['Overview', '/overview'], ['Analysis', '/analysis'], ['Annotation', '/annotation'],
                     ['Dataset', '/dataset'], ['Evidence', '/evidence'], ['Workflow', '/workflow'],
-                    ['Learning', '/learning'], ['Review', '/review'], ['Inscription review', '/inscription-review'],
+                    ['Learning', '/learning'], ['Review', '/review'], ['Blind review', '/blind-review'],
+                    ['Inscription review', '/inscription-review'],
                     ['About', '/about']];
   const NAV = '[data-testid="stTopNavLink"], [data-testid="stTopNavDropdownLink"], [data-testid="stSidebarNavLink"]';
   const browser = page.context().browser();

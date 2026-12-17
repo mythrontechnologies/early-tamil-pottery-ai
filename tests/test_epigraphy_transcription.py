@@ -104,19 +104,19 @@ class TestNormalisation:
         n = normalize(parse("cātaṉ"))
         assert n.text is None and n.status == "not_available" and "authorised copy" in n.reason
 
-    def test_an_approved_scheme_normalises_separately_and_passes_markers_through(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    def test_approval_words_in_the_yaml_grant_nothing(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """Milestone 12.4: only a released edition of the sign-inventory ledger approves a mapping (normalisation
+        through a real released edition is tested in test_governance.py)."""
         import src.epigraphy.transcription as T
 
         fake = {"name": "test scheme", "reference": "test", "status": "approved",
                 "entries": [{"sign": "a", "transliteration": "A", "review_status": "approved",
-                             "verification_status": "verified_against_source"},
-                            {"sign": "b", "transliteration": "B", "review_status": "pending",
                              "verification_status": "verified_against_source"}]}
         monkeypatch.setattr(T, "load_scheme", lambda scheme_id="x": fake)
         p = parse("a [UNCLEAR LETTER] a")
         n = T.normalize(p, "test")
-        assert n.text == "A [UNCLEAR LETTER] A" and p.original == "a [UNCLEAR LETTER] a"
-        assert T.normalize(parse("ab"), "test").status == "not_available"      # b is not approved
+        assert n.text is None and n.status == "not_available" and "released sign-inventory" in n.reason
+        assert p.original == "a [UNCLEAR LETTER] a"
 
     def test_unknown_scheme(self) -> None:
         assert normalize(parse("x"), "no_such_scheme").status == "not_available"

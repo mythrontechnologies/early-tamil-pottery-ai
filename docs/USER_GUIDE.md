@@ -167,3 +167,21 @@ python -m src.inference serve --synthetic                          # adds POST /
 python -m src.evaluation synthetic [--skip-robustness] [--json]    # SYNTHETIC ENGINEERING BENCHMARK
 ```
 A real or unregistered photograph given to `synthetic` exits with code 3 and is not analysed.
+
+## Image Mode workbench
+
+Choose an upload or a research photograph. Tabs:
+
+* **Reading** - the system's result and, separately, a reading assembled from signs a person marked.
+* **Quality** / **Processing** - measured properties of the photograph; derived views (never the original).
+* **Regions** - machine proposals (not inscriptions), hand-drawn regions, reject, and confirm by a second person.
+* **Signs & order** - character-box proposals, merge / split, damaged and unclear signs, reading order.
+* **Evidence** - the stage-by-stage status codes and a JSON evidence trail.
+
+Marks are recorded only for a registered photograph by a signed-in reviewer. Otherwise they are a draft of the
+browser session. No automatic recogniser is admitted until a model trained on traceable, real, expert-verified
+signs is promoted. Training readiness in counts: `python -m src.workbench.readiness`.
+
+Sign-in is required to see annotations, AI drafts, internal flags, model output, review history and recorded
+marks, and to get machine proposals on a research photograph. A reviewer stays restricted until both
+assessments of every image assigned to them are locked. Software permissions do not stop someone with file access to this machine.

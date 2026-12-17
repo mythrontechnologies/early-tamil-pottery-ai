@@ -17,7 +17,33 @@ from ui.reading_result import reading_header, render_result
 
 from src.epigraphy.lexicon import EpigraphyPaths, Lexicon
 from src.epigraphy.reader import read_text
-from src.epigraphy.transcription import TB_SYSTEMS
+from src.epigraphy.transcription import TB_SYSTEMS, parse
+from src.governance.sign_inventory import SignInventory, SignInventoryError
+
+
+def check_signs(text: str) -> None:
+    """Syntax check and lookup of each typed sign in the released sign inventory (exact match only)."""
+    parsed = parse(text)
+    with st.expander("Syntax and sign-inventory lookup"):
+        if parsed.problems:
+            for p in parsed.problems:
+                st.warning(p)
+        else:
+            st.write("No syntax problem found in the markers.")
+        signs = list(dict.fromkeys(t.text for t in parsed.tokens if t.kind == "sign"))
+        try:
+            inventory = SignInventory()
+            found = [inventory.resolve_sign_text(s) for s in signs]
+        except SignInventoryError as exc:
+            st.error(f"The sign inventory cannot be verified, so no sign is looked up: {exc}")
+            return
+        approved = [f for f in found if f["status"] == "approved"]
+        st.write(f"{len(approved)} of {len(signs)} distinct typed sign(s) match an approved inventory entry.")
+        if approved:
+            st.table([{"sign": f["text"], "inventory entry": f["sign_id"], "edition": f["edition"]} for f in approved])
+        if len(approved) < len(signs):
+            st.caption("Unmatched signs stay unverified free text. No value is assigned to them by guess.")
+
 
 reading_header("Text Mode", "Type or paste a Tamil-Brahmi inscription or a scholarly transcription. The text is kept "
                             "exactly as you enter it; unclear parts stay marked.")
@@ -39,4 +65,15 @@ elif go:
 res = st.session_state.get("tm_result")
 if res is not None:
     render_result(res)
+    check_signs(res.text or "")
+    from ui.exploratory import mapping_panel
+
+    from src.exploratory.mapping import BANNER, USER
+
+    st.divider()
+    st.header("Exploratory word mapping")
+    st.warning(f"**UNVERIFIED.** {BANNER} Separate words with spaces to set word boundaries.")
+    typed = [{"value": t.text, "value_origin": USER} for t in parse(res.text or "").tokens if t.kind == "sign"]
+    mapping_panel(res.text or "", lexicon=Lexicon(EpigraphyPaths(data.learning_paths("research"))), mode="text",
+                  signs=typed, extra={"source": "text typed by the user"})
 footer()

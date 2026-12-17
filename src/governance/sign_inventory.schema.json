@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "milestone_12_3/sign_inventory.schema.json",
+  "title": "Tamil-Brahmi sign inventory (proposed, version sign-inventory-0.1.0)",
+  "description": "Proposed schema (Milestone 12.3). Not used by the application yet. An inventory file holds only records; the authoritative store, once implemented, is an append-only, hash-chained ledger whose approvals are checked against the reviewer registry (APPLICATION_INTEGRATION_REQUIREMENTS.md). Empty arrays are valid; nothing in this schema is a sign.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "inventory_id", "inventory_status", "scope", "entries", "variants", "source_evidence", "verifications", "disputes", "adjudications"],
+  "properties": {
+    "schema_version": {"const": "sign-inventory-0.1.0", "description": "Version of this schema; any change to fields bumps it."},
+    "inventory_id": {"type": "string", "pattern": "^SIGNINV-[0-9A-Za-z._-]+$", "description": "Identifier of this inventory edition (e.g. SIGNINV-draft)."},
+    "inventory_status": {"enum": ["EMPTY", "DRAFT", "RELEASED"], "description": "EMPTY: no entries. DRAFT: entries exist, none necessarily approved. RELEASED: a frozen edition whose APPROVED entries an application may use; released only by the project lead after review."},
+    "scope": {"type": "string", "description": "Declared scope, e.g. 'Tamil-Brahmi, Early Historic Tamil Nadu, c. 300 BCE-300 CE; pottery primary; other media as separately identified comparative evidence'."},
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/sign_entry"}, "description": "Sign entries."},
+    "variants": {"type": "array", "items": {"$ref": "#/$defs/sign_variant"}, "description": "Variant-form records, each linked to one sign entry."},
+    "source_evidence": {"type": "array", "items": {"$ref": "#/$defs/source_evidence"}, "description": "Source evidence records (one per source locator)."},
+    "verifications": {"type": "array", "items": {"$ref": "#/$defs/expert_verification"}, "description": "Expert verification records."},
+    "disputes": {"type": "array", "items": {"$ref": "#/$defs/disputed_sign"}, "description": "Disputed-sign records."},
+    "adjudications": {"type": "array", "items": {"$ref": "#/$defs/adjudication"}, "description": "Adjudication records."}
+  },
+  "$defs": {
+    "sign_status": {"enum": ["UNDOCUMENTED", "PROPOSED", "SOURCE_VERIFIED", "EXPERT_REVIEW_PENDING", "APPROVED", "DISPUTED", "REJECTED", "DEPRECATED"], "description": "Evidence and approval state (SIGN_APPROVAL_WORKFLOW.md). Only APPROVED entries of a RELEASED inventory may ever be used by the application."},
+    "basis": {"enum": ["source_derived", "expert_interpretation", "project_inference"], "description": "What a statement rests on: a cited source (source_derived), a named expert's judgement (expert_interpretation), or the project's own reasoning (project_inference). Model / AI output is never a basis."},
+    "orthographic_system": {"enum": ["TB-I", "TB-II", "TB-III", "unknown", "not_applicable"], "description": "Orthographic system as stated by the source or reviewer; never inferred by software (definitions pending from R1)."},
+    "reviewer_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}$", "description": "A registered reviewer id (data/metadata/learning/reviewers.jsonl); never a software id."},
+    "utc": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", "description": "UTC timestamp, ISO 8601 with Z."},
+    "source_ref": {
+      "type": "object", "additionalProperties": false, "required": ["evidence_id"],
+      "description": "Reference to a source_evidence record (which carries the source id and exact locator).",
+      "properties": {"evidence_id": {"type": "string", "pattern": "^EVD-[0-9]{4,}$", "description": "The source_evidence record id."}}
+    },
+    "region": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+      "description": "Rectangle as fractions of the stored image (EXIF applied), as in annotation.schema.json 1.2.0.",
+      "properties": {
+        "x": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left edge, fraction of width."},
+        "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Top edge, fraction of height."},
+        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Width, fraction of image width."},
+        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Height, fraction of image height."}
+      }
+    },
+    "original_representation": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "description"],
+      "description": "The sign as the SOURCE or the photograph shows it - kept exactly and separately from any project transliteration.",
+      "properties": {
+        "kind": {"enum": ["source_figure_reference", "image_region", "unicode_sequence", "scheme_symbol", "not_yet_recorded"], "description": "How the original form is given. Figures and tables of copyrighted works are referenced by locator, never copied."},
+        "description": {"type": "string", "description": "Neutral description of the form (shape, strokes) in the recorder's words; may be empty when not_yet_recorded."},
+        "source_ref": {"$ref": "#/$defs/source_ref", "description": "For source_figure_reference: the evidence record holding the locator (page / plate / figure)."},
+        "image_id": {"type": "string", "description": "For image_region: a project image id (data/metadata/records.jsonl)."},
+        "region": {"$ref": "#/$defs/region", "description": "For image_region: where on that image."},
+        "unicode_codepoints": {"type": "array", "items": {"type": "string", "pattern": "^U\\+[0-9A-F]{4,6}$"}, "description": "For unicode_sequence: code points (character identity only - the Unicode Standard encodes characters, not historical sound values)."},
+        "unicode_version": {"type": "string", "description": "Unicode version the code points are taken from (e.g. the Python unicodedata version recorded by transcription.UNICODE_SOURCE)."}
+      }
+    },
+    "transliteration_proposal": {
+      "type": "object", "additionalProperties": false, "required": ["value", "scheme_id", "orthographic_system", "basis", "source_refs", "status"],
+      "description": "A proposed normalised transliteration - stored separately from original_representation.",
+      "properties": {
+        "value": {"type": "string", "minLength": 1, "description": "The transliteration in the named scheme, exactly as the source or expert gives it."},
+        "scheme_id": {"type": "string", "description": "Scheme (e.g. mahadevan_2003, iso_15919); must exist under knowledge/transliteration/."},
+        "orthographic_system": {"$ref": "#/$defs/orthographic_system", "description": "System for which this value holds."},
+        "context_conditions": {"type": "string", "description": "Context in which the value holds (positional or combinatory), as stated by the source; empty if none stated."},
+        "basis": {"$ref": "#/$defs/basis", "description": "Source-derived, expert interpretation or project inference."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Evidence records supporting this value; required (non-empty) for source_derived."},
+        "status": {"$ref": "#/$defs/sign_status", "description": "State of this specific proposal."}
+      }
+    },
+    "phonetic_proposal": {
+      "type": "object", "additionalProperties": false, "required": ["value", "notation", "basis", "source_refs", "status"],
+      "description": "A proposed phonetic value - only if a source or expert supports it; otherwise the list stays empty.",
+      "properties": {
+        "value": {"type": "string", "minLength": 1, "description": "The phonetic value."},
+        "notation": {"enum": ["IPA", "source_notation"], "description": "Notation of the value."},
+        "basis": {"$ref": "#/$defs/basis", "description": "What the value rests on."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Supporting evidence records."},
+        "status": {"$ref": "#/$defs/sign_status", "description": "State of this proposal."}
+      }
+    },
+    "alternative_interpretation": {
+      "type": "object", "additionalProperties": false, "required": ["interpretation", "held_by", "basis", "source_refs"],
+      "description": "A competing scholarly interpretation, kept - never silently resolved.",
+      "properties": {
+        "interpretation": {"type": "string", "description": "The alternative (identification, value or reading) as its holder states it."},
+        "held_by": {"type": "string", "description": "Who holds it: a cited source (evidence id) or a registered reviewer id."},
+        "basis": {"$ref": "#/$defs/basis", "description": "What it rests on."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Supporting evidence records."}
+      }
+    },
+    "attestation": {
+      "type": "object", "additionalProperties": false, "required": ["linkage", "basis"],
+      "description": "An occurrence of the sign on an object.",
+      "properties": {
+        "linkage": {"enum": ["traceably_linked", "published_only_not_linked"], "description": "traceably_linked: the exact artifact AND inscription in this project's records are identified (artifact id, image id, region, and the published locator if any). published_only_not_linked: reported in a source, not identified with any project image - never evidence for a project photograph."},
+        "artifact_id": {"type": "string", "description": "Project artifact id (traceably_linked only)."},
+        "image_id": {"type": "string", "description": "Project image id (traceably_linked only)."},
+        "inscription_id": {"type": "string", "description": "Project inscription id, ins_<artifact>_NN (traceably_linked only)."},
+        "region": {"$ref": "#/$defs/region", "description": "Sign region on the image (traceably_linked only)."},
+        "source_ref": {"$ref": "#/$defs/source_ref", "description": "Published locator of the occurrence, if any."},
+        "basis": {"$ref": "#/$defs/basis", "description": "What the identification of this occurrence rests on."}
+      }
+    },
+    "uncertainty": {
+      "type": "object", "additionalProperties": false, "required": ["confidence", "description"],
+      "description": "Explicit uncertainty of the entry as a whole.",
+      "properties": {
+        "confidence": {"enum": ["high", "moderate", "low", "very_low", "unknown"], "description": "Reviewer-stated confidence (annotation.schema vocabulary); not a computed probability."},
+        "description": {"type": "string", "description": "What is uncertain and why."}
+      }
+    },
+    "revision": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "utc", "actor_id", "action", "reason"],
+      "description": "Append-only revision entry; earlier revisions are never edited.",
+      "properties": {
+        "revision": {"type": "integer", "minimum": 1, "description": "Sequential revision number."},
+        "utc": {"$ref": "#/$defs/utc", "description": "When."},
+        "actor_id": {"$ref": "#/$defs/reviewer_id", "description": "Registered id of who made the change."},
+        "action": {"enum": ["created", "proposed", "source_verified", "submitted_for_review", "approved", "disputed", "rejected", "deprecated", "corrected"], "description": "What happened."},
+        "from_status": {"$ref": "#/$defs/sign_status", "description": "State before."},
+        "to_status": {"$ref": "#/$defs/sign_status", "description": "State after."},
+        "reason": {"type": "string", "minLength": 1, "description": "Why."},
+        "record_ref": {"type": "string", "description": "Id of the verification / adjudication / dispute record that justifies the change."}
+      }
+    },
+    "sign_entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sign_id", "status", "script_tradition", "sign_class", "original_representation", "transliteration_proposals", "phonetic_proposals", "variant_ids", "alternative_interpretations", "source_refs", "attestations", "verification_ids", "adjudication_id", "uncertainty", "proposed_by", "created_utc", "superseded_by", "revision_history"],
+      "description": "One sign of the inventory.",
+      "properties": {
+        "sign_id": {"type": "string", "pattern": "^TB-SIGN-[0-9]{4}$", "description": "Project-unique, meaning-free identifier; never reused, even when deprecated."},
+        "status": {"$ref": "#/$defs/sign_status", "description": "State of the entry."},
+        "script_tradition": {"enum": ["tamil_brahmi", "other_brahmi", "graffiti_mark", "uncertain"], "description": "Distinguishes Tamil-Brahmi from other Brahmi traditions and from non-script graffiti marks."},
+        "sign_class": {"enum": ["independent_vowel", "consonant", "consonant_vowel_combination", "dependent_vowel_sign", "diacritic_or_mark", "numeral", "divider", "non_script_mark", "uncertain"], "description": "Generic grapheme typology; the specific class of a sign is an expert decision."},
+        "original_representation": {"$ref": "#/$defs/original_representation", "description": "Original form, separate from transliteration."},
+        "transliteration_proposals": {"type": "array", "items": {"$ref": "#/$defs/transliteration_proposal"}, "description": "Proposed normalised transliterations (empty until supported)."},
+        "phonetic_proposals": {"type": "array", "items": {"$ref": "#/$defs/phonetic_proposal"}, "description": "Proposed phonetic values (empty until supported)."},
+        "variant_ids": {"type": "array", "items": {"type": "string", "pattern": "^TB-VAR-[0-9]{4,}$"}, "description": "Linked variant records."},
+        "alternative_interpretations": {"type": "array", "items": {"$ref": "#/$defs/alternative_interpretation"}, "description": "Competing interpretations, all kept."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Evidence for the entry as a whole (identification, existence)."},
+        "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}, "description": "Occurrences on objects."},
+        "verification_ids": {"type": "array", "items": {"type": "string", "pattern": "^VER-[0-9]{4,}$"}, "description": "Expert verification records about this entry."},
+        "adjudication_id": {"type": ["string", "null"], "pattern": "^ADJ-[0-9]{4,}$", "description": "Adjudication record, if the entry was adjudicated."},
+        "uncertainty": {"$ref": "#/$defs/uncertainty", "description": "Explicit uncertainty."},
+        "proposed_by": {"anyOf": [{"$ref": "#/$defs/reviewer_id"}, {"const": ""}], "description": "Registered id of the proposer; empty only while UNDOCUMENTED."},
+        "created_utc": {"anyOf": [{"$ref": "#/$defs/utc"}, {"const": ""}], "description": "When the entry was created; empty only in a template."},
+        "superseded_by": {"type": ["string", "null"], "pattern": "^TB-SIGN-[0-9]{4}$", "description": "For DEPRECATED entries: the replacing entry."},
+        "revision_history": {"type": "array", "items": {"$ref": "#/$defs/revision"}, "description": "Append-only history of the entry."}
+      }
+    },
+    "sign_variant": {
+      "type": "object", "additionalProperties": false,
+      "required": ["variant_id", "sign_id", "status", "form_description", "positional_context", "orthographic_system", "original_representation", "source_refs", "attestations", "uncertainty"],
+      "description": "A variant form of one sign.",
+      "properties": {
+        "variant_id": {"type": "string", "pattern": "^TB-VAR-[0-9]{4,}$", "description": "Project-unique variant id."},
+        "sign_id": {"type": "string", "pattern": "^TB-SIGN-[0-9]{4}$", "description": "The sign it is a variant of."},
+        "status": {"$ref": "#/$defs/sign_status", "description": "State of the variant record."},
+        "form_description": {"type": "string", "description": "How the form differs, in the recorder's words."},
+        "positional_context": {"enum": ["standalone", "initial", "medial", "final", "ligature_component", "unknown"], "description": "Context in which the variant occurs, as stated by the source / expert."},
+        "orthographic_system": {"$ref": "#/$defs/orthographic_system", "description": "System, if stated."},
+        "original_representation": {"$ref": "#/$defs/original_representation", "description": "Original form of the variant."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Supporting evidence."},
+        "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}, "description": "Occurrences."},
+        "uncertainty": {"$ref": "#/$defs/uncertainty", "description": "Explicit uncertainty."}
+      }
+    },
+    "source_evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["evidence_id", "source_id", "locator", "evidence_type", "what_it_supports", "access", "consulted_copy", "consulted_by", "consulted_on", "reuse", "verification_status", "verified_by", "verified_on"],
+      "description": "One locator in one source (references.yaml id).",
+      "properties": {
+        "evidence_id": {"type": "string", "pattern": "^EVD-[0-9]{4,}$", "description": "Project-unique evidence id."},
+        "source_id": {"type": "string", "description": "Reference id in knowledge/references/references.yaml (e.g. R1, S01)."},
+        "locator": {"type": "string", "description": "Exact page / plate / figure / catalogue number as printed; empty only while NOT_VERIFIED."},
+        "evidence_type": {"enum": ["sign_table", "sign_discussion", "palaeographic_chart", "inscription_reading", "photograph_or_facsimile", "catalogue_entry", "other"], "description": "Kind of evidence at that locator."},
+        "what_it_supports": {"type": "string", "description": "The precise statement supported, in the recorder's words (short factual correspondence; no copied tables or illustrations)."},
+        "access": {"enum": ["authorised_copy", "open_access", "catalogue_record_only", "not_accessible"], "description": "How the source was (or could not be) consulted; unauthorised copies are never used."},
+        "consulted_copy": {"type": "string", "description": "Which copy (library shelfmark, authorised URL, checksum)."},
+        "consulted_by": {"type": "string", "description": "Registered id of who consulted it; empty while NOT_VERIFIED."},
+        "consulted_on": {"type": "string", "description": "Date (YYYY-MM-DD); empty while NOT_VERIFIED."},
+        "reuse": {
+          "type": "object", "additionalProperties": false, "required": ["status", "reference"],
+          "description": "Permission to reproduce material (figures, tables, images). Citation needs no permission; reproduction does.",
+          "properties": {
+            "status": {"enum": ["citation_only", "permission_required_not_obtained", "permission_obtained", "open_licence"], "description": "Never inferred from the fact that a work is cited."},
+            "reference": {"type": "string", "description": "Written permission or licence reference, if any."}
+          }
+        },
+        "verification_status": {"enum": ["NOT_VERIFIED", "transcribed_unverified", "verified_against_source"], "description": "NOT_VERIFIED: not inspected. transcribed_unverified: recorded from a copy, not yet checked by a second person. verified_against_source: checked by a second, registered person against an authorised copy."},
+        "verified_by": {"type": "string", "description": "Registered id of the second person; empty unless verified."},
+        "verified_on": {"type": "string", "description": "Date of verification; empty unless verified."}
+      }
+    },
+    "expert_verification": {
+      "type": "object", "additionalProperties": false,
+      "required": ["verification_id", "target_id", "reviewer_id", "reviewer_discipline", "decision", "independent", "rationale", "source_refs", "utc", "registry_authorization"],
+      "description": "One reviewer's decision about one entry, variant or evidence record.",
+      "properties": {
+        "verification_id": {"type": "string", "pattern": "^VER-[0-9]{4,}$", "description": "Record id."},
+        "target_id": {"type": "string", "description": "TB-SIGN-, TB-VAR- or EVD- id."},
+        "reviewer_id": {"$ref": "#/$defs/reviewer_id", "description": "Registered, active reviewer."},
+        "reviewer_discipline": {"enum": ["epigraphist", "historical_linguist", "archaeologist_curator"], "description": "Discipline per REVIEWER_QUALIFICATION_FRAMEWORK.md (Milestone 12.2)."},
+        "decision": {"enum": ["approve", "request_changes", "dispute", "reject"], "description": "The reviewer's decision."},
+        "independent": {"type": "boolean", "description": "Made without seeing other reviewers' decisions on this target."},
+        "rationale": {"type": "string", "minLength": 1, "description": "Why, in the reviewer's words."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Evidence the reviewer relied on."},
+        "utc": {"$ref": "#/$defs/utc", "description": "When."},
+        "registry_authorization": {"type": "object", "description": "Decision-time authority stamped by the software from the reviewer registry (chain head, role, permissions) - never typed by a person."}
+      }
+    },
+    "disputed_sign": {
+      "type": "object", "additionalProperties": false,
+      "required": ["dispute_id", "target_id", "positions", "raised_by", "raised_utc", "status", "adjudication_id"],
+      "description": "A disagreement about an entry, kept with every position.",
+      "properties": {
+        "dispute_id": {"type": "string", "pattern": "^DSP-[0-9]{4,}$", "description": "Record id."},
+        "target_id": {"type": "string", "description": "TB-SIGN- or TB-VAR- id."},
+        "positions": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/alternative_interpretation"}, "description": "At least two positions, each with its holder and basis."},
+        "raised_by": {"$ref": "#/$defs/reviewer_id", "description": "Who recorded the dispute."},
+        "raised_utc": {"$ref": "#/$defs/utc", "description": "When."},
+        "status": {"enum": ["open", "adjudicated_resolved", "adjudicated_remains_disputed", "withdrawn"], "description": "Dispute state; 'remains disputed' is a legitimate outcome."},
+        "adjudication_id": {"type": ["string", "null"], "pattern": "^ADJ-[0-9]{4,}$", "description": "Adjudication record, once adjudicated."}
+      }
+    },
+    "adjudication": {
+      "type": "object", "additionalProperties": false,
+      "required": ["adjudication_id", "target_id", "verification_ids_considered", "adjudicator_id", "decision", "rationale", "source_refs", "remains_uncertain", "utc", "registry_authorization"],
+      "description": "Adjudicator's decision after independent reviews.",
+      "properties": {
+        "adjudication_id": {"type": "string", "pattern": "^ADJ-[0-9]{4,}$", "description": "Record id."},
+        "target_id": {"type": "string", "description": "TB-SIGN-, TB-VAR- or DSP- id."},
+        "verification_ids_considered": {"type": "array", "minItems": 2, "items": {"type": "string", "pattern": "^VER-[0-9]{4,}$"}, "description": "The (at least two) independent reviews considered."},
+        "adjudicator_id": {"$ref": "#/$defs/reviewer_id", "description": "Registered adjudicator who did not review the target."},
+        "decision": {"enum": ["approve", "reject", "remains_disputed", "request_further_evidence"], "description": "Outcome."},
+        "rationale": {"type": "string", "minLength": 1, "description": "Why."},
+        "source_refs": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "description": "Evidence relied on."},
+        "remains_uncertain": {"type": "boolean", "description": "True when uncertainty is kept explicitly."},
+        "utc": {"$ref": "#/$defs/utc", "description": "When."},
+        "registry_authorization": {"type": "object", "description": "Decision-time authority stamped by the software."}
+      }
+    }
+  }
+}

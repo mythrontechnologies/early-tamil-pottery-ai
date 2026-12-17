@@ -228,6 +228,12 @@ class Registry:
                           source_sha256: str, by: str, reason: str) -> dict[str, Any]:
         """Add data domain + exposure to a version registered without them (derived from ``source``,
         e.g. its run.json, whose SHA-256 is recorded). Exposure is only ever added to, never removed."""
+        from src.governance import policy
+
+        if policy.is_protected(self.path):                # a recorded human decision: authenticated approver
+            from .reviewers import require_actor
+
+            require_actor(self.paths, by, "approve_model")
         v = self.get(version_id)
         if data_domain not in DATA_DOMAINS:
             raise LearningError(f"unknown data domain {data_domain!r}")

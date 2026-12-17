@@ -82,6 +82,12 @@ def verify_queues(paths: LearningPaths) -> dict[str, Any]:
 
 def adopt_queues(paths: LearningPaths, *, by: str, reason: str) -> list[dict[str, Any]]:
     """Record a manifest for every queue file that has none (a person's explicit decision)."""
+    from src.governance import policy
+
+    from .reviewers import require_actor
+
+    if policy.is_protected(paths.ledgers):                # a recorded human decision: authenticated administrator
+        require_actor(paths, by, "manage_registry")
     if not by.strip() or not reason.strip():
         raise LearningError("adopting queues names who did it and why")
     want = _manifested(paths)

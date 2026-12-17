@@ -285,7 +285,7 @@ def test_every_page_fits_and_renders_at_every_text_size(app_url, tmp_path):
     cases = run_probe("pages.js", app_url, tmp_path)
     for vp in ("390x844", "768x1024", "1280x800"):
         for page in ("image", "text", "overview", "annotation", "dataset", "evidence", "workflow", "learning",
-                     "review", "inscription-review", "about"):
+                     "review", "blind-review", "inscription-review", "about"):
             for scale in ("100%", "125%", "150%", "175%", "200%"):
                 assert f"{vp} {page} @{scale}" in cases
     broken = {c: m for c, m in cases.items() if m["exception"] or not m["heading"]}
@@ -367,7 +367,8 @@ def test_two_reading_modes_research_menu_separation_and_result_layout(app_url, t
                   {"__REGISTERED__": REGISTERED_PHOTO.as_posix(), "__UNREGISTERED__": unregistered.as_posix()})
     research = [("Overview", "/overview"), ("Analysis", "/analysis"), ("Annotation", "/annotation"),
                 ("Dataset", "/dataset"), ("Evidence", "/evidence"), ("Workflow", "/workflow"),
-                ("Learning", "/learning"), ("Review", "/review"), ("Inscription review", "/inscription-review"),
+                ("Learning", "/learning"), ("Review", "/review"), ("Blind review", "/blind-review"),
+                ("Inscription review", "/inscription-review"),
                 ("About", "/about")]
     bcd = ["B. Modern Tamil translation / interpretation", "C. English translation", "D. Uncertainty"]
     for vp in ("390x844", "768x1024", "1280x800"):

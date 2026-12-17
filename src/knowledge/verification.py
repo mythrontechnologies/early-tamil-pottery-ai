@@ -303,16 +303,32 @@ class VerificationRegistry:
         res.problems += [VProblem("V10", p, None) for p in verify(self.path).problems]
         return res
 
+    @staticmethod
+    def _check_authority(record: dict[str, Any], actor: Any) -> None:
+        """A claim 'a named person verified this' needs that person signed in, as a registered expert."""
+        from src.learning import LearningError, LearningPaths
+        from src.learning.reviewers import require_actor
+
+        try:
+            require_actor(LearningPaths.for_domain("research"), actor or "", "verify_source")
+            if str(record.get("verifier", "")) != str(actor):
+                raise LearningError("a verification is recorded only under the signed-in reviewer's own id")
+        except LearningError as exc:
+            raise VerificationRejected([VProblem("V9", str(exc), str(record.get("verification_id", "")))]) from exc
+
     def append(self, record: dict[str, Any], *, kb: KnowledgeBase | None = None,
-               today: date | None = None) -> dict[str, Any]:
+               today: date | None = None, actor: Any = None) -> dict[str, Any]:
         """Validate against the whole registry, then append. Raises VerificationRejected."""
         res = self.validate([record], kb=kb, today=today)
         mine = [p for p in res.problems
                 if p.verification_id in (record.get("verification_id"), record.get("supersedes"))]
         if mine:
             raise VerificationRejected(mine)
+        from src.governance import policy
         from src.integrity import append_line
 
+        if policy.is_protected(self.path):
+            self._check_authority(record, actor)
         append_line(self.path, json.dumps(record, ensure_ascii=False, sort_keys=True))
         return record
 

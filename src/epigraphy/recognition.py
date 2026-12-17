@@ -26,13 +26,31 @@ NO_MODEL = ("No reading was extracted: no validated Tamil-Brahmi grapheme recogn
             "named approval before it reads photographs.")
 
 
+def admission_problems(model: dict[str, Any]) -> list[str]:
+    """Why a registered version may NOT act as the real recogniser (empty = admissible). Promotion already
+    demands the gate, the evaluation evidence and a named approver (src.learning.registry); this re-checks, at
+    the moment of use, that the pixels were real and the training data traceable."""
+    from src.learning.registry import exposure_problems
+
+    out: list[str] = []
+    if model.get("kind", "recognizer") != "recognizer":
+        out.append("an encoder or region scorer is not a sign recogniser")
+    if model.get("data_domain") != "real_archaeological":
+        out.append(f"training data domain is {model.get('data_domain') or 'unknown'}, not real_archaeological")
+    if model.get("dataset_version") is None:
+        out.append("no training dataset version is recorded")
+    out += exposure_problems(model.get("exposure"))
+    return out
+
+
 def promoted_recogniser(paths: Any = None) -> dict[str, Any] | None:
     """The promoted research glyph recogniser, if any (registry: data/metadata/learning, or ``paths``)."""
     from src.learning import LearningPaths
     from src.learning.registry import Registry
 
     try:
-        return Registry(paths or LearningPaths.for_domain("research")).current("glyph")
+        model = Registry(paths or LearningPaths.for_domain("research")).current("glyph")
+        return model if model is not None and not admission_problems(model) else None
     except Exception:  # noqa: BLE001 - an unreadable registry means no usable model, reported as such
         return None
 
@@ -49,4 +67,4 @@ def extract_reading(blob: bytes, analysis: dict[str, Any], paths: Any = None) ->
     return graphemes_from_image(blob, analysis, model, paths)
 
 
-__all__ = ["NO_MODEL", "extract_reading", "promoted_recogniser"]
+__all__ = ["NO_MODEL", "admission_problems", "extract_reading", "promoted_recogniser"]

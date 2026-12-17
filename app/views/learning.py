@@ -20,6 +20,7 @@ import streamlit as st
 from ui import data
 from ui.components import badge, blocked_state, dataset_badge, e, footer, grid, kv, note, page_header, section, stat
 
+from src.governance import access
 from src.learning import LearningError
 
 page_header("Learning", "How the system learns",
@@ -46,6 +47,15 @@ except (LearningError, OSError, ValueError, KeyError) as exc:  # a broken ledger
 if s["integrity_problems"]:
     st.html(blocked_state("blocked", "A learning ledger fails its integrity check",
                           "Appends and dataset versions are refused until a person resolves this.", s["integrity_problems"]))
+
+if domain == "research":
+    with st.expander("Training readiness: verified material and blockers"):
+        from src.workbench.readiness import report
+
+        if access.viewer() == "open":
+            st.json(report())
+        else:
+            st.info(access.reason())
 
 tab_dash, tab_eval, tab_exp = st.tabs(["Dashboard", "Model evaluation", "Synthetic experiments"])
 

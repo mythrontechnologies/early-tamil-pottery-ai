@@ -303,8 +303,19 @@ def cmd_import_worksheet(args: argparse.Namespace) -> int:
     if not args.commit:
         print("DRY RUN: nothing written. Add --commit to append these annotations.")
         return 0
+    from src.governance import auth
+    from src.learning import LearningError, LearningPaths
+
+    ids = sorted({str(x["annotator"]["annotator_id"]) for x in imp.annotations})
+    actor = None
     try:
-        n = commit_worksheet(imp, store)
+        if len(ids) == 1:                        # one signed-in person imports their own worksheet
+            actor = auth.sign_in_for(store.path, LearningPaths.for_domain("research"), ids[0])
+    except LearningError as exc:
+        print(f"refused: {exc}")
+        return 1
+    try:
+        n = commit_worksheet(imp, store, actor=actor)
     except AnnotationRejected as exc:
         print(str(exc))
         return 1

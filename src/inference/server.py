@@ -25,7 +25,8 @@ Safety:
 * decoding goes through the same guarded loader as everything else (format allow-list,
   truncation check, decompression-bomb pixel ceiling);
 * it binds to 127.0.0.1 by default. Exposing it more widely is a deployment decision
-  (docs/DEPLOYMENT.md): there is no authentication.
+  (docs/DEPLOYMENT.md): there is no authentication, so restricted research records (recorded
+  annotations, internal flags) are never included in a response.
 * nothing is written: no store, no record, no raw file.
 """
 
@@ -38,6 +39,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+from src.governance import access
 
 from . import InferenceError, analyze
 
@@ -101,6 +104,7 @@ def make_handler(max_bytes: int, synthetic_classifier: Any | None = None,
             data = self.rfile.read(length)
             ids = parse_qs(url.query).get("artifact_id")
             artifact = ids[0] if ids else None
+            access.set_viewer("anonymous")     # no authentication here: restricted records stay out
             try:
                 with lock:
                     result = analyze(data, artifact_id=artifact, max_bytes=max_bytes,

@@ -17,6 +17,7 @@ boot("Inscription review")
 
 import streamlit as st
 from ui import data
+from ui.auth_ui import reviewer_gate
 from ui.components import blocked_state, e, footer, note, page_header, section
 
 from src.epigraphy.inscriptions import inscriptions_from_records
@@ -30,6 +31,7 @@ page_header("Research & Review", "Inscription review",
             "disagreement, and resolve through an authorised reviewer. Every contribution is kept.")
 paths = EpigraphyPaths(data.learning_paths("research"))
 rev = InscriptionReviews(paths)
+protected, principal = reviewer_gate(paths.learning, paths.ledgers)
 try:
     registered = {r.reviewer_id: r for r in ReviewerRegistry(paths.learning).state().values() if r.active}
 except LearningError as exc:
@@ -38,13 +40,17 @@ except LearningError as exc:
 
 with st.sidebar:
     st.header("Reviewer")
-    rid = st.selectbox("Reviewer (from the registry)", [""] + sorted(registered), key="ir_reviewer",
-                       format_func=lambda r: r or "— choose —")
+    if protected:
+        rid = str(principal or "")                        # the signed-in reviewer, never a menu choice
+    else:
+        rid = st.selectbox("Reviewer (from the registry)", [""] + sorted(registered), key="ir_reviewer",
+                           format_func=lambda r: r or "— choose —")
     me = registered.get(rid or "")
+    actor = principal if protected else rid
     if me:
-        st.markdown(f"**Selected identity:** `{me.reviewer_id}` — chosen here, not logged in")
+        how = "signed in with a password" if protected else "chosen here, not logged in"
+        st.markdown(f"**Identity:** `{me.reviewer_id}` — {how}")
         st.markdown(f"**Authorised role:** {me.role}")
-        st.markdown("**Authenticated identity:** none")
 
 ins, _ = inscriptions_from_records()
 ids = sorted({i.inscription_id for i in ins} | {x["inscription_id"] for x in rev.events()})
@@ -79,10 +85,10 @@ for pid, p in state["proposals"].items():
         if me and p["by"] != me.reviewer_id:
             c1, c2 = st.columns(2)
             if c1.button("Agree", key=f"agree_{pid}"):
-                rev.take_position(iid, pid, "agree", by=me.reviewer_id)
+                rev.take_position(iid, pid, "agree", by=actor)
                 st.rerun()
             if c2.button("Disagree", key=f"disagree_{pid}"):
-                rev.take_position(iid, pid, "disagree", by=me.reviewer_id)
+                rev.take_position(iid, pid, "disagree", by=actor)
                 st.rerun()
 
 if me:
@@ -94,7 +100,7 @@ if me:
         src = st.text_input("Supporting reference (source and locator, optional)", key="ir_ref")
         if st.form_submit_button("Propose reading"):
             try:
-                rev.propose_reading(iid, reading, by=me.reviewer_id, comment=comment,
+                rev.propose_reading(iid, reading, by=actor, comment=comment,
                                     references=[{"source": src, "locator": ""}] if src.strip() else None)
                 st.rerun()
             except LearningError as exc:
@@ -105,13 +111,13 @@ if me:
             why = st.text_input("Reason (required)", key="ir_why")
             if st.form_submit_button("Record resolution"):
                 try:
-                    rev.resolve(iid, by=me.reviewer_id, reason=why,
+                    rev.resolve(iid, by=actor, reason=why,
                                 accepted_proposal=None if choice == "remains unresolved" else choice)
                     st.rerun()
                 except LearningError as exc:
                     st.error(str(exc))
 else:
-    note("Choose a registered reviewer in the sidebar to contribute.")
+    note("Sign in (or, in a test store, choose a registered reviewer) in the sidebar to contribute.")
 
 with st.expander("Full history (append-only)"):
     st.json(state["history"], expanded=False)

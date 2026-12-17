@@ -227,19 +227,27 @@ def load_scheme(scheme_id: str = DEFAULT_SCHEME) -> dict[str, Any]:
     return dict(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
 
 
-def approved_signs(scheme: dict[str, Any]) -> list[dict[str, Any]]:
-    """Sign entries usable for normalisation: reviewed AND verified against the cited source."""
-    return [e for e in scheme.get("entries") or []
-            if e.get("review_status") == "approved" and e.get("verification_status") == "verified_against_source"]
+def approved_signs(scheme_id: str = DEFAULT_SCHEME, inventory: Any = None) -> list[dict[str, Any]]:
+    """Approved sign values for ``scheme_id``, ONLY from a released edition of the evidence-gated sign inventory
+    (src.governance.sign_inventory). ``review_status`` / ``verification_status`` words in the knowledge-base YAML
+    grant nothing. A ledger that cannot be verified yields nothing (fail closed)."""
+    from src.governance.sign_inventory import SignInventory
+
+    mapping = (inventory or SignInventory()).released_mapping(scheme_id)
+    return [{"sign": sign, **value} for sign, values in (mapping or {}).items() for value in values]
 
 
-def scheme_usable(scheme: dict[str, Any]) -> tuple[bool, str]:
-    signs = approved_signs(scheme)
-    if scheme.get("status") != "approved":
-        return False, (f"the {scheme.get('name', 'scheme')} sign table has not been verified against an authorised "
-                       f"copy of its source ({scheme.get('reference')}) and approved")
+def scheme_usable(scheme: dict[str, Any], inventory: Any = None) -> tuple[bool, str]:
+    from src.governance.sign_inventory import SignInventoryError
+
+    try:
+        signs = approved_signs(str(scheme.get("id") or DEFAULT_SCHEME), inventory)
+    except (SignInventoryError, OSError, ValueError) as exc:
+        return False, f"the sign-inventory ledger cannot be verified ({exc})"
     if not signs:
-        return False, "the scheme has no approved sign entries"
+        return False, (f"the {scheme.get('name', 'scheme')} sign table has not been verified against an authorised "
+                       f"copy of its source ({scheme.get('reference')}) and approved: no released sign-inventory "
+                       "edition holds approved values")
     return True, "approved"
 
 
@@ -252,24 +260,31 @@ class Normalized:
     original_sha256: str
 
 
-def normalize(parsed: ParsedReading, scheme_id: str = DEFAULT_SCHEME) -> Normalized:
+def normalize(parsed: ParsedReading, scheme_id: str = DEFAULT_SCHEME, *, inventory: Any = None) -> Normalized:
     """A normalised transliteration in ``scheme_id`` - stored SEPARATELY from the original, and only when
     the scheme is approved. Never applied silently; never changes ``parsed.original``."""
     try:
         scheme = load_scheme(scheme_id)
     except FileNotFoundError as exc:
         return Normalized(None, scheme_id, "not_available", str(exc), parsed.sha256)
-    ok, why = scheme_usable(scheme)
+    ok, why = scheme_usable(scheme, inventory)
     if not ok:
         return Normalized(None, scheme_id, "not_available", why, parsed.sha256)
-    table = {e["sign"]: e["transliteration"] for e in approved_signs(scheme)}
+    table: dict[str, list[dict[str, Any]]] = {}
+    for e in approved_signs(scheme_id, inventory):
+        table.setdefault(e["sign"], []).append(e)
+    system = getattr(parsed, "tb_system", "unknown")
     out: list[str] = []
     for t in parsed.tokens:
         if t.kind == "sign":
             if t.text not in table:
                 return Normalized(None, scheme_id, "not_available",
                                   f"sign {t.text!r} has no approved entry in {scheme_id}", parsed.sha256)
-            out.append(table[t.text])
+            entries = [e for e in table[t.text] if system == "unknown"
+                       or e["orthographic_system"] in (system, "unknown", "not_applicable")] or table[t.text]
+            values = list(dict.fromkeys(str(e["value"]) for e in entries))
+            # several approved values (variants, systems, contexts) stay alternatives: none is chosen
+            out.append(values[0] if len(values) == 1 else f"[ALTERNATIVE: {' / '.join(values)}]")
         else:
             out.append(t.text)                  # markers, spaces and editorial notation pass through unchanged
     return Normalized("".join(out), scheme_id, "normalized", "approved scheme", parsed.sha256)

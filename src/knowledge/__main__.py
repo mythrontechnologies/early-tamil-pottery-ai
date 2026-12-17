@@ -42,6 +42,7 @@ from .verification import (
     RULES,
     VerificationRegistry,
     VerificationRejected,
+    VProblem,
     claims,
     commit_checklist,
     effective_statuses,
@@ -167,6 +168,17 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sign_in(reg: VerificationRegistry, verifier: str) -> Any:
+    """A verification in the research store needs the named person signed in (password prompt)."""
+    from src.governance import auth
+    from src.learning import LearningError, LearningPaths
+
+    try:
+        return auth.sign_in_for(reg.path, LearningPaths.for_domain("research"), verifier)
+    except LearningError as exc:
+        raise VerificationRejected([VProblem("V9", str(exc))]) from exc
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     kb = load()
     ref = kb.references.get(args.ref) or {}
@@ -193,7 +205,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(f"  {p}")
         return 1 if mine else 0
     try:
-        reg.append(rec, kb=kb)
+        actor = _sign_in(reg, args.verifier)
+        reg.append(rec, kb=kb, actor=actor)
     except VerificationRejected as exc:
         print(str(exc))
         return 1
@@ -276,7 +289,8 @@ def cmd_verify_from_precheck(args: argparse.Namespace) -> int:
             print(f"  {p}")
         return 1 if mine else 0
     try:
-        reg.append(rec)
+        actor = _sign_in(reg, args.verifier)
+        reg.append(rec, actor=actor)
     except VerificationRejected as exc:
         print(str(exc))
         return 1

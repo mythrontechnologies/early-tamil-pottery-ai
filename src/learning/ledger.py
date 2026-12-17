@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.governance import access
 from src.integrity import IntegrityError, append_line, append_lines, read_consistent, recover_interrupted, verify
 
 from . import LearningError, LearningPaths, check_domain, check_task, utc_now
@@ -143,7 +144,7 @@ class PredictionLedger:
         return self.paths.predictions
 
     def all(self) -> list[dict[str, Any]]:
-        return _read(self.path)
+        return [] if access.withheld(self.path) else _read(self.path)
 
     def by_id(self) -> dict[str, dict[str, Any]]:
         return {p["prediction_id"]: p for p in self.all()}
@@ -409,17 +410,19 @@ class ReviewLedger:
         return self.paths.reviews
 
     def all(self) -> list[dict[str, Any]]:
-        return _read(self.path)
+        return [] if access.withheld(self.path) else _read(self.path)
 
     def append(self, rec: dict[str, Any], *, items: dict[str, Any],
-               predictions: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+               predictions: dict[str, dict[str, Any]] | None = None, actor: Any = None) -> dict[str, Any]:
         """Validate (L1-L12) against the whole ledger, then append. Raises ReviewRejected.
         Research: the record is stamped with the reviewer's DECISION-TIME authorisation (registry chain
         head, event count, role, permissions), taken from the same registry read it was checked against."""
         _check_integrity(self.path)
         if predictions is None:
             predictions = PredictionLedger(self.paths).by_id()
+        authn = self._authenticate([rec], actor)
         reviewers = self._stamp([rec])
+        self._mark_authenticated([rec], authn)
         problems = check_review(rec, domain=self.paths.domain, items=items, predictions=predictions,
                                 existing=self.all(), reviewers=reviewers)
         if problems:
@@ -430,13 +433,15 @@ class ReviewLedger:
         return rec
 
     def append_many(self, recs: list[dict[str, Any]], *, items: dict[str, Any],
-                    predictions: dict[str, dict[str, Any]] | None = None) -> int:
+                    predictions: dict[str, dict[str, Any]] | None = None, actor: Any = None) -> int:
         """Validate every record (each against the ledger plus the batch before it); all or nothing."""
         _check_integrity(self.path)
         if predictions is None:
             predictions = PredictionLedger(self.paths).by_id()
         existing = self.all()
+        authn = self._authenticate(recs, actor)
         reviewers = self._stamp(recs)
+        self._mark_authenticated(recs, authn)
         problems: list[str] = []
         for rec in recs:
             p = check_review(rec, domain=self.paths.domain, items=items, predictions=predictions, existing=existing,
@@ -448,6 +453,24 @@ class ReviewLedger:
         append_lines(self.path, [json.dumps(r, ensure_ascii=False, sort_keys=True) for r in recs])
         log.info("%d reviews appended to %s", len(recs), self.path.name)
         return len(recs)
+
+    def _authenticate(self, recs: list[dict[str, Any]], actor: Any) -> dict[str, Any] | None:
+        """Protected store: the records' reviewer must be the authenticated ``actor``."""
+        from src.governance.auth import require_authenticated
+
+        authn = require_authenticated(self.path, actor, self.paths)
+        if authn is not None and any(str((r.get("reviewer") or {}).get("reviewer_id", "")) != str(actor) for r in recs):
+            raise ReviewRejected(["a review is recorded only under the signed-in reviewer's own id"])
+        return authn
+
+    @staticmethod
+    def _mark_authenticated(recs: list[dict[str, Any]], authn: dict[str, Any] | None) -> None:
+        for r in recs:
+            r.pop("authentication", None)                 # never taken from the caller
+            if authn is not None:
+                r["authentication"] = authn
+                if "authorization" in r:
+                    r["authorization"]["identity"] = "authenticated_session"
 
     def _reviewers(self) -> dict[str, Reviewer] | None:
         return ReviewerRegistry(self.paths).state() if self.paths.domain == "research" else None

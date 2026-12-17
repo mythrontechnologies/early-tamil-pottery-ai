@@ -383,7 +383,7 @@ def import_worksheet(path: Path, role: str, store: AnnotationStore, *, revise: b
     return WorksheetImport(out, skipped, problems)
 
 
-def commit_worksheet(imp: WorksheetImport, store: AnnotationStore) -> int:
+def commit_worksheet(imp: WorksheetImport, store: AnnotationStore, *, actor: Any = None) -> int:
     """Append every imported annotation, or nothing if any is invalid (all-or-nothing)."""
     if not imp.ok:
         from .store import AnnotationRejected
@@ -391,7 +391,7 @@ def commit_worksheet(imp: WorksheetImport, store: AnnotationStore) -> int:
 
         raise AnnotationRejected(AnnotationValidation([Problem("N1", p) for p in imp.problems], len(imp.annotations)))
     for a in imp.annotations:
-        store.append(a)
+        store.append(a, actor=actor)
     return len(imp.annotations)
 
 

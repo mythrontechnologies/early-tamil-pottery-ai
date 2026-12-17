@@ -57,7 +57,10 @@ def keep_mode() -> None:
 def boot(title: str) -> str:
     import streamlit as st
 
+    from src.exploratory import mode as exploratory
+    from src.governance import access
     from ui import data
+    from ui.auth_ui import declare_viewer
     from ui.components import inject_theme
     from ui.palette import render_palette
 
@@ -69,6 +72,12 @@ def boot(title: str) -> str:
         st.session_state["_mode_qp"] = qp
     st.session_state.setdefault(MODE_KEY, DEFAULT_MODE)
     inject_theme()
+    declare_viewer(data.learning_paths("research"))
+    headers = st.context.headers
+    exploratory.declare(data.learning_paths("research"), server_address=st.get_option("server.address"),
+                        host_header=headers.get("Host") if headers else None)
+    if access.reason():
+        st.caption(f"🔒 {access.reason()}")
     render_palette(sorted({r["artifact_id"] for r in data.records()}), mode().lower())
     return mode()
 

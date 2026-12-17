@@ -17,6 +17,7 @@ from src.annotation.model import ANNOTATIONS_PATH
 from src.annotation.store import AnnotationStore
 from src.dataset.convert import read_jsonl
 from src.dataset.schema import RESEARCH_DATA_ROOT, RESEARCH_RECORDS_PATH
+from src.governance import access
 
 
 def store() -> AnnotationStore:
@@ -28,8 +29,12 @@ def records() -> list[dict[str, Any]]:
     return read_jsonl(RESEARCH_RECORDS_PATH) if RESEARCH_RECORDS_PATH.exists() else []
 
 
-@st.cache_data(ttl=30, show_spinner=False)
 def overview() -> dict[str, Any]:
+    return _overview(access.viewer())
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _overview(viewer: str) -> dict[str, Any]:
     """Honest headline numbers. Zeros are reported as zeros."""
     from src.dataset.readiness import evaluate
     from src.knowledge.verification import effective_statuses
@@ -56,8 +61,12 @@ def overview() -> dict[str, Any]:
     }
 
 
-@st.cache_data(ttl=30, show_spinner=False)
 def artifacts() -> list[dict[str, Any]]:
+    return _artifacts(access.viewer())
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _artifacts(viewer: str) -> list[dict[str, Any]]:
     from src.annotation.pilot import load_pilot, load_review_flags
 
     recs = records()
@@ -84,11 +93,15 @@ def artifacts() -> list[dict[str, Any]]:
 
 
 @st.cache_data(ttl=600, show_spinner="Checking every workflow stage (decoding each photograph once)…")
-def workflow() -> dict[str, Any]:
+def _workflow(viewer: str) -> dict[str, Any]:
     """The FULL check, including decoding every image: a skipped check must never read as PASS."""
     from src.workflow import workflow_status
 
     return workflow_status(decode_images=True).to_dict()
+
+
+def workflow() -> dict[str, Any]:
+    return _workflow(access.viewer())
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -222,7 +235,7 @@ def learning_catalog(domain: str) -> Any:
 
 
 def learning_status(domain: str) -> dict[str, Any]:
-    return _learning_status(domain, os.environ.get("ETPAI_LEARNING_ROOT", ""))
+    return _learning_status(domain, os.environ.get("ETPAI_LEARNING_ROOT", ""), access.viewer())
 
 
 def clear_learning_cache() -> None:
@@ -231,7 +244,7 @@ def clear_learning_cache() -> None:
 
 
 @st.cache_data(ttl=20, show_spinner="Reading the learning records…")
-def _learning_status(domain: str, root: str) -> dict[str, Any]:
+def _learning_status(domain: str, root: str, viewer: str) -> dict[str, Any]:
     """Cached per (domain, store root): a relocated store never sees another store's cache."""
     from src.learning.service import status
 

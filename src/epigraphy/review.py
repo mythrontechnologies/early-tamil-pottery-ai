@@ -62,7 +62,9 @@ class InscriptionReviews:
         return self.paths.ledgers / "inscription_reviews.jsonl"
 
     def events(self, inscription_id: str | None = None) -> list[dict[str, Any]]:
-        if not self.path.exists():
+        from src.governance import access
+
+        if access.withheld(self.path) or not self.path.exists():
             return []
         try:
             rows = [json.loads(x) for x in read_consistent(self.path)]

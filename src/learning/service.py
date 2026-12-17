@@ -247,7 +247,7 @@ def record_review(paths: LearningPaths, item_id: str, decision: str, *, reviewer
                                 existing=ReviewLedger(paths).all(),
                                 reviewers=ReviewerRegistry(paths).state() if paths.domain == "research" else None)
         return {"dry_run": True, "record": rec, "problems": problems}
-    return ReviewLedger(paths).append(rec, items=cat.items, predictions=cat.predictions)
+    return ReviewLedger(paths).append(rec, items=cat.items, predictions=cat.predictions, actor=reviewer_id)
 
 
 def build_dataset(paths: LearningPaths, task: str, *, commit: bool = False, group_by: str = "artifact",

@@ -168,14 +168,19 @@ def request_recovery(paths: LearningPaths, *, requested_by: str, reason: str) ->
     """Step 1 of the recovery procedure: record the activity inventory that the bootstrap must cite."""
     if paths.domain != "research":
         raise ProjectError("the recovery procedure is for the research reviewer registry")
+    from src.governance.auth import require_authenticated
+
     if not requested_by.strip() or not reason.strip():
         raise ProjectError("a recovery request names who asks and why")
+    require_authenticated(project_path(paths), requested_by, paths, kinds=("bootstrap",))
     from .reviewers import ReviewerRegistry
 
     if ReviewerRegistry(paths).events():
         raise ProjectError("the reviewer registry exists; recovery is only for a project without one")
     activity = research_activity(paths, include_project=False)
-    if not activity:
+    from src.governance import policy
+
+    if not activity and not policy.is_protected(project_path(paths)):
         raise ProjectError("no research activity exists; use the ordinary bootstrap")
     rec = {"event": "bootstrap_recovery_requested", "request_id": f"recovery_{uuid.uuid4().hex[:12]}",
            "requested_by": requested_by.strip(), "reason": reason.strip(), "activity": activity,
@@ -183,7 +188,33 @@ def request_recovery(paths: LearningPaths, *, requested_by: str, reason: str) ->
     return _append(paths, rec)
 
 
-def check_recovery(paths: LearningPaths, recovery: dict[str, Any], admin_id: str) -> dict[str, Any]:
+def approve_recovery(paths: LearningPaths, *, request_id: str, inventory_fingerprint_: str, approved_by: str,
+                     reference: str) -> dict[str, Any]:
+    """The SECOND person's separate action: approve a recovery request before anyone can use it."""
+    from src.governance.auth import require_authenticated
+
+    authn = require_authenticated(project_path(paths), approved_by, paths, kinds=("bootstrap",))
+    req = next((e for e in project_events(paths)
+                if e["event"] == "bootstrap_recovery_requested" and e["request_id"] == request_id), None)
+    if req is None:
+        raise ProjectError(f"no recovery request {request_id!r} is recorded in project.jsonl")
+    if approved_by.strip() == req["requested_by"]:
+        raise ProjectError("the request is approved by someone other than the person who made it")
+    if inventory_fingerprint_ != req["inventory_fingerprint"] or not reference.strip():
+        raise ProjectError("an approval cites the request's inventory fingerprint and a written reference")
+    return _append(paths, {"event": "bootstrap_recovery_approved", "request_id": request_id,
+                           "inventory_fingerprint": inventory_fingerprint_, "approved_by": approved_by.strip(),
+                           "reference": reference.strip(), "authentication": authn})
+
+
+def interrupted_initialization(paths: LearningPaths, recovery: dict[str, Any]) -> dict[str, Any] | None:
+    """An initialisation already recorded for this request (the registry line was never written)."""
+    return next((e for e in project_events(paths) if e["event"] == "project_initialized"
+                 and e.get("recovery_request_id") == recovery.get("request_id")), None)
+
+
+def check_recovery(paths: LearningPaths, recovery: dict[str, Any], admin_id: str, *,
+                   require_approval: bool = False) -> dict[str, Any]:
     """Step 2 checks (called by the bootstrap under the registry lock). Returns the request."""
     rid = str(recovery.get("request_id", "")).strip()
     fp = str(recovery.get("inventory_fingerprint", "")).strip()
@@ -198,8 +229,17 @@ def check_recovery(paths: LearningPaths, recovery: dict[str, Any], admin_id: str
     req = next((e for e in evs if e["event"] == "bootstrap_recovery_requested" and e["request_id"] == rid), None)
     if req is None:
         raise ProjectError(f"no recovery request {rid!r} is recorded in project.jsonl")
-    if any(e["event"] == "project_initialized" and e.get("recovery_request_id") == rid for e in evs):
-        raise ProjectError(f"recovery request {rid} was already used")
+    if require_approval and not any(e["event"] == "bootstrap_recovery_approved" and e["request_id"] == rid
+                                    and e["approved_by"] == reviewed_by and e["approved_by"] != admin_id for e in evs):
+        raise ProjectError("the second person has not approved this request: they record their own approval "
+                           "(bootstrap-recovery-approve) before the bootstrap")
+    used = [e for e in evs if e["event"] == "project_initialized" and e.get("recovery_request_id") == rid]
+    if used:
+        from .reviewers import ReviewerRegistry
+
+        # safe completion of an interrupted initialisation: same request, same administrator, still no registry
+        if ReviewerRegistry(paths).events() or used[0]["administrator"] != admin_id:
+            raise ProjectError(f"recovery request {rid} was already used")
     if fp != req["inventory_fingerprint"]:
         raise ProjectError("the cited inventory fingerprint is not the request's")
     now = research_activity(paths, include_project=False)
@@ -230,5 +270,5 @@ def _append(paths: LearningPaths, rec: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = ["ACTIVITY_DIRS", "ACTIVITY_LEDGERS", "PROJECT_SCHEMA_VERSION", "RECOVERY_STATEMENT", "ProjectError",
-           "check_recovery", "initialization", "inventory_fingerprint", "project_events", "project_path",
+           "approve_recovery", "check_recovery", "initialization", "interrupted_initialization", "inventory_fingerprint", "project_events", "project_path",
            "project_problems", "project_state", "record_initialization", "request_recovery", "research_activity"]

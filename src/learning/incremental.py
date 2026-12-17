@@ -284,7 +284,7 @@ def train_version(paths: LearningPaths, items: dict[str, Any], task: str, *, sna
     if experiment is not None:
         if not str(experiment.get("reason", "")).strip():
             raise LearningError("an experiment-mode run states its reason")
-        require_actor(paths, str(experiment.get("approved_by", "")), "approve_model")
+        require_actor(paths, experiment.get("approved_by") or "", "approve_model")
     from .exposure import ExposureResolver, refresh_graph
 
     # The shared exposure authority, under the CURRENT near-duplicate graph (recorded; older evaluations

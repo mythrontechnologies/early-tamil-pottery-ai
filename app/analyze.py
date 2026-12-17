@@ -59,12 +59,13 @@ from ui.viewer import render_viewer
 
 from src.dataset.schema import RESEARCH_DATA_ROOT
 from src.detection import RegionError, parse_region
+from src.governance import access
 from src.inference import InferenceError, analyze
 from src.ocr import enhance
 
 
 @st.cache_data(show_spinner="Analysing the photograph…", max_entries=16)
-def _analyse(blob: bytes, artifact_id: str | None, regions: tuple[str, ...]) -> dict:
+def _analyse(blob: bytes, artifact_id: str | None, regions: tuple[str, ...], viewer: str) -> dict:
     # Real Research mode: no synthetic model is offered, whatever the image is.
     # (Result schema 1.2.0 adds reading_results; editing this body also retires results cached before it.)
     return analyze(blob, artifact_id=artifact_id or None, regions=[parse_region(r) for r in regions]).to_dict()
@@ -150,7 +151,7 @@ except RegionError as exc:
     st.error(f"Region not accepted: {exc}")
     st.stop()
 try:
-    res = _analyse(blob, artifact_id.strip() or None, regions)
+    res = _analyse(blob, artifact_id.strip() or None, regions, access.viewer())
 except InferenceError as exc:
     st.error(f"The image could not be analysed: {exc}")
     st.stop()

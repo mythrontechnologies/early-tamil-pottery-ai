@@ -21,6 +21,8 @@ pyyaml>=6.0
 
 # --- Validation (dataset schema — Milestones 1–2) ---
 jsonschema>=4.20
+anthropic>=2.22          # exploratory automatic reading (src/exploratory/recognise.py); needs ANTHROPIC_API_KEY
+argon2-cffi>=23.1   # reviewer password hashing (src/governance/auth.py); without it every protected write is refused
 
 # --- Imaging / preprocessing (Milestone 3) ---
 pillow>=10.0

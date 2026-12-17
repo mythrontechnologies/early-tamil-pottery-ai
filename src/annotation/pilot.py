@@ -48,7 +48,11 @@ class ReviewFlag:
 
 
 def load_review_flags(config: dict[str, Any] | None = None) -> dict[str, list[ReviewFlag]]:
-    """artifact_id -> its review flags (empty when none are configured)."""
+    """artifact_id -> its review flags (empty when none are configured, or withheld from this viewer)."""
+    from src.governance import access
+
+    if access.withheld():
+        return {}
     p = (config or load_config()).get("annotation_pilot") or {}
     out: dict[str, list[ReviewFlag]] = {}
     for f in p.get("review_flags") or []:

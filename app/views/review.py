@@ -25,6 +25,7 @@ boot("Review")
 import pandas as pd
 import streamlit as st
 from ui import data
+from ui.auth_ui import reviewer_gate
 from ui.components import ai_panel, badge, blocked_state, dataset_badge, e, footer, kv, note, page_header, section
 
 from src.learning import LearningError
@@ -62,37 +63,39 @@ except LearningError as exc:
     registered = {}
     st.html(blocked_state("blocked", "The reviewer registry could not be read", str(exc), []))
 ROLE_LABEL = {"project_annotator": "Project annotator", "expert": "Expert", "senior_expert": "Senior expert"}
+protected, principal = reviewer_gate(paths, paths.ledgers)
 with st.sidebar:
     st.header("Reviewer")
     if domain == "research" and not registered:
         st.caption("No active reviewer is registered. The project lead starts the registry on the command line "
                    "(python -m src.learning project-status shows whether the ordinary reviewer-bootstrap or the "
                    "recorded recovery procedure applies), then registers reviewers with reviewer-add ... --commit")
-    reviewer_id = st.selectbox("Reviewer (from the registry)", [""] + sorted(registered), key="reviewer_id",
-                               format_func=lambda r: (r and f"{r} · {ROLE_LABEL.get(registered[r].role, registered[r].role)}")
-                               or "— choose —")
+    if protected:
+        reviewer_id = str(principal or "")                # the signed-in reviewer, never a menu choice
+    else:
+        reviewer_id = st.selectbox("Reviewer (from the registry)", [""] + sorted(registered), key="reviewer_id",
+                                   format_func=lambda r: (r and f"{r} · {ROLE_LABEL.get(registered[r].role, registered[r].role)}")
+                                   or "— choose —")
     me = registered.get(reviewer_id or "")
     if me:
         # three different things, kept apart on purpose
-        st.markdown(f"**Selected identity:** `{me.reviewer_id}` — chosen in this menu, not logged in")
+        how = "signed in with a password" if protected else "chosen in this menu, not logged in"
+        st.markdown(f"**Identity:** `{me.reviewer_id}` — {how}")
         st.markdown(f"**Authorised role:** {ROLE_LABEL.get(me.role, me.role)} — from the reviewer registry")
-        st.markdown("**Authenticated identity:** none — this app has no login, so nothing confirms who is at the "
-                    "keyboard")
         st.caption(f"Qualification as stated at registration (self-declared, not verified): "
                    f"{me.qualification or 'none recorded'}")
         st.caption("Your decisions make training data." if "verify_training_label" in me.permissions else
                    "Your decisions are recorded as observations and wait for an expert before they can become "
                    "training data.")
-    st.caption("Not verified identity: the app has no login, so the reviewer is chosen here, not authenticated, and "
-               "qualifications are recorded statements, not checked credentials. The registry only limits what each "
-               "registered id may do. Each decision is stored with the role and permissions the registry gave this "
-               "id at that moment.")
+    st.caption("A sign-in proves knowledge of a password, not who the person is; qualifications are recorded "
+               "statements, not checked credentials. Each decision is stored with the role and permissions the "
+               "registry gave this id at that moment.")
 
 from src.learning.active import latest_queue
 
 queue = latest_queue(paths, task)
 build = st.button("Build a new queue", help="Rank the unreviewed items again with the current model and embeddings. "
-                  "Writes a queue file; records no decision.", disabled=domain != "research")
+                  "Writes a queue file; records no decision.", disabled=domain != "research" or (protected and principal is None))
 if build:
     from src.learning.service import refresh_queue
 
@@ -210,7 +213,7 @@ if domain != "research":
 
 section("Your decision")
 if not me:
-    note("Choose a registered reviewer in the sidebar to record a decision.")
+    note("Sign in (or, in a test store, choose a registered reviewer) in the sidebar to record a decision.")
     footer()
     st.stop()
 assert me is not None
@@ -263,7 +266,7 @@ elif submitted:
     from src.learning.service import record_review
 
     try:
-        rec = record_review(paths, item.item_id, decision, reviewer_id=me.reviewer_id,
+        rec = record_review(paths, item.item_id, decision, reviewer_id=principal or me.reviewer_id,
                             prediction_id=(pred or {}).get("prediction_id"),
                             label=(label.strip() or None) if decision == "corrected" else None, region=region,
                             readings=rd, evidence=ev, notes=notes.strip(), supersedes=supersedes,

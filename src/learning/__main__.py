@@ -58,6 +58,92 @@ from src.dataset.schema import ROOT as ROOT_DIR
 EXIT_OK, EXIT_USAGE, EXIT_AWAITING = 0, 2, 3
 
 
+#: command -> the argument naming who decides. In the research store that person must be signed in.
+IDENTITY_ARGS = {"adopt-queues": "by", "reviewer-bootstrap": "id", "bootstrap-recovery-request": "by",
+                 "bootstrap-recovery-approve": "by", "reviewer-add": "by", "reviewer-role": "by",
+                 "reviewer-deactivate": "by", "reviewer-reactivate": "by", "review": "reviewer", "gold-freeze": "by",
+                 "partition-migrate": "by", "record-provenance": "by", "train": "experiment_approved_by",
+                 "verify-evaluation": "by", "promote": "approver", "reject": "by", "rollback": "by"}
+CEREMONY = ("reviewer-bootstrap", "bootstrap-recovery-request", "bootstrap-recovery-approve")
+
+
+def _authenticate(args: argparse.Namespace) -> Any:
+    """Replace the typed identity of a writing command with an authenticated session (password prompt).
+    Dry runs write nothing and need none. Returns the principal (to close afterwards) or None."""
+    from src.governance import auth
+
+    from . import LearningPaths
+
+    attr = IDENTITY_ARGS.get(args.cmd_name)
+    who = getattr(args, attr, None) if attr else None
+    if not attr or not who or (hasattr(args, "commit") and not args.commit):
+        return None
+    paths = LearningPaths.for_domain(getattr(args, "domain", "research"))
+    actor = auth.sign_in_for(paths.ledgers, paths, who, kind="bootstrap" if args.cmd_name in CEREMONY else "reviewer")
+    setattr(args, attr, actor)
+    return actor if isinstance(actor, auth.Principal) else None
+
+
+def cmd_bootstrap_identity(args: argparse.Namespace) -> int:
+    """Initialisation only: a participant of the two-person procedure sets their own password (once)."""
+    import getpass
+
+    from src.governance import auth
+
+    from .reviewers import ReviewerRegistry
+
+    paths = _paths(args)
+    if ReviewerRegistry(paths).events():
+        print("refused: the registry exists; new reviewers enrol with a code from an administrator")
+        return EXIT_USAGE
+    first = getpass.getpass(f"New password for {args.id}: ")
+    if first != getpass.getpass("Repeat it: "):
+        print("refused: the passwords differ")
+        return EXIT_USAGE
+    auth.create_bootstrap_identity(paths, args.id, first)
+    print(f"initialisation identity {args.id} created (outside the repository); it can only take part in the bootstrap")
+    return EXIT_OK
+
+
+def cmd_bootstrap_recovery_approve(args: argparse.Namespace) -> int:
+    from .project import approve_recovery
+
+    paths = _paths(args)
+    if not args.commit:
+        print(f"DRY RUN: would record {args.by}'s approval of {args.request}; add --commit")
+        return EXIT_OK
+    approve_recovery(paths, request_id=args.request, inventory_fingerprint_=args.inventory_fingerprint,
+                     approved_by=args.by, reference=args.reference)
+    print(f"recorded the second person's approval of {args.request}")
+    return EXIT_OK
+
+
+def cmd_enrolment_code(args: argparse.Namespace) -> int:
+    from src.governance import auth
+
+    paths = _paths(args)
+    admin = auth.sign_in_for(paths.ledgers, paths, args.by)
+    if not isinstance(admin, auth.Principal):
+        print("refused: enrolment codes exist only for the research store")
+        return EXIT_USAGE
+    try:
+        print("One-time enrolment code (give it to the reviewer in person; shown only once):")
+        print(auth.issue_enrolment(paths, admin, args.id))
+    finally:
+        auth.logout(admin.token)
+    return EXIT_OK
+
+
+def cmd_enrol(args: argparse.Namespace) -> int:
+    import getpass
+
+    from src.governance import auth
+
+    auth.enrol(_paths(args), args.id, getpass.getpass("Enrolment code: "), getpass.getpass("New password: "))
+    print("password set")
+    return EXIT_OK
+
+
 def _paths(args: argparse.Namespace) -> Any:
     from . import LearningPaths
 
@@ -530,7 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add(name: str, fn: Any, domain: bool = True, task: bool = False) -> argparse.ArgumentParser:
         sp = sub.add_parser(name)
-        sp.set_defaults(fn=fn)
+        sp.set_defaults(fn=fn, cmd_name=name)
         if domain:
             sp.add_argument("--domain", choices=("research", "synthetic"), default="research")
         if task:
@@ -568,6 +654,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--by", required=True)
     s.add_argument("--reason", required=True)
     s.add_argument("--commit", action="store_true")
+    s = add("bootstrap-identity", cmd_bootstrap_identity)
+    s.add_argument("--id", required=True)
+    s = add("bootstrap-recovery-approve", cmd_bootstrap_recovery_approve)
+    for a in ("--by", "--request", "--inventory-fingerprint", "--reference"):
+        s.add_argument(a, required=True)
+    s.add_argument("--commit", action="store_true")
+    s = add("reviewer-enrolment-code", cmd_enrolment_code)
+    for a in ("--id", "--by"):
+        s.add_argument(a, required=True)
+    s = add("reviewer-enrol", cmd_enrol)
+    s.add_argument("--id", required=True)
     add("project-status", cmd_project_status)
     s = add("reviewer-add", cmd_reviewer_add)
     for a in ("--id", "--granted-by", "--reference", "--by", "--reason"):
@@ -678,11 +775,18 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(levelname)s %(name)s: %(message)s")
     from . import LearningError
 
+    actor = None
     try:
+        actor = _authenticate(args)
         return int(args.fn(args))
     except LearningError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    finally:
+        if actor is not None:
+            from src.governance import auth
+
+            auth.logout(actor.token)
 
 
 if __name__ == "__main__":

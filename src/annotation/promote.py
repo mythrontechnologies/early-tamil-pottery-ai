@@ -556,10 +556,26 @@ def _check_approval(approver: str | None, approve: str | None, digest: str) -> N
                              "review it, and approve the digest it prints")
 
 
+def _check_authority(approver: Any, records_path: Path) -> None:
+    """Writing research records: the approver is an authenticated expert, never a typed id."""
+    from src.governance import policy
+
+    if not policy.is_protected(records_path):
+        return
+    from src.learning import LearningError, LearningPaths
+    from src.learning.reviewers import require_actor
+
+    try:
+        require_actor(LearningPaths.for_domain("research"), approver or "", "verify_training_label")
+    except LearningError as exc:
+        raise PromotionError(f"the approver must be a signed-in expert: {exc}") from exc
+
+
 def execute_promotion(plan_fn: Callable[[], PromotionPlan], *, approver: str | None, approve: str | None,
                       log: Path | None = None, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-plan, check the approval matches, write the records, append the audit entry."""
     plan = plan_fn()
+    _check_authority(approver, _abs(plan.records_path))
     _check_approval(approver, approve, plan.plan_digest)
     if not plan.executable:
         raise PromotionError("nothing to promote, or the promoted dataset would not validate: "
@@ -649,6 +665,7 @@ def execute_revert(promotion_id: str, *, approver: str | None, approve: str | No
                    records_path: Path | None = None, log: Path | None = None,
                    config: dict[str, Any] | None = None) -> dict[str, Any]:
     rp = plan_revert(promotion_id, records_path=records_path, log=log, config=config)
+    _check_authority(approver, _abs(rp.records_path))
     _check_approval(approver, approve, rp.plan_digest)
     if not rp.executable:
         raise PromotionError("revert refused: " + "; ".join(rp.conflicts or ["nothing to restore"]))

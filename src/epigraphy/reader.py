@@ -22,6 +22,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from src.governance import access
+
 from .linguistic import LexicalIndex, interpret
 from .transcription import normalize, parse
 
@@ -48,6 +50,7 @@ class ReadingResult:
     image: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    recognition: dict[str, Any] = field(default_factory=dict)    # Image Mode: model and per-sign candidates
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -112,7 +115,14 @@ def read_image(blob: bytes, *, lexicon: Any | None = None, learning_paths: Any =
     if tr and tr.get("state") == "established" and tr.get("value"):
         res.recorded_reading = {"text": str(tr["value"]), "tier": tr.get("tier_label"), "evidence": tr.get("evidence"),
                                 "caveats": tr.get("caveats")}
-    ext = extract_reading(blob, a, learning_paths)
+    try:
+        access.require_machine_output(str(img.get("sha256")))
+        ext = extract_reading(blob, a, learning_paths)
+    except access.Withheld as exc:
+        ext = {"text": None, "reason": str(exc), "graphemes": [], "model": None}
+    res.recognition = {"status": "RECOGNITION_MODEL_AVAILABLE" if ext.get("model") else
+                       "RECOGNITION_MODEL_NOT_AVAILABLE", "model_version": ext.get("model"),
+                       "candidates": ext.get("graphemes") or []}
     index = _index(lexicon)
     if ext["text"] is not None:
         res.text, res.text_status, res.ai_draft = ext["text"], "extracted", True

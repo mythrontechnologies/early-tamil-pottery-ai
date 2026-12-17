@@ -35,8 +35,10 @@ def is_ai_marked(a: dict[str, Any]) -> bool:
 def load_ai_draft(path: Path | None = None) -> dict[str, list[dict[str, Any]]]:
     """artifact_id -> AI draft records. Empty if the file is absent. Raises ValueError if any
     record is not an ``ai_prediction``: a mislabelled draft is refused, not displayed."""
+    from src.governance import access
+
     path = Path(path or AI_DRAFT_PATH)
-    if not path.exists():
+    if access.withheld() or not path.exists():
         return {}
     out: dict[str, list[dict[str, Any]]] = {}
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
