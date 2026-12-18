@@ -65,7 +65,7 @@ imbalance:
 
 runtime:
   seed: 20260923
-  device: auto                 # auto | cuda | cpu. auto = cuda if available, else cpu
+  device: auto                 # auto | cuda | mps | cpu. auto = cuda if available, else cpu (mps: opt-in, Mac)
   mixed_precision: true        # fp16 autocast; honoured only on CUDA
   deterministic: true          # cudnn.deterministic + deterministic algorithms (warn only)
 

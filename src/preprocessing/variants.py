@@ -9,9 +9,10 @@ its chain's configuration, so variants made with different settings live side by
 never overwritten. A ``manifest_<digest>.json`` records the source hash, the scale and every
 chain. Writing anywhere under ``data/raw`` is refused (rule P8).
 
-Operations (all on uint8 grayscale): ``gaussian`` (baseline smoother), ``bilateral``
+Operations (all on uint8 grayscale, all size-preserving): ``gaussian`` (baseline smoother), ``bilateral``
 (edge-preserving), ``clahe``, ``blackhat`` (dark thin strokes: incisions), ``tophat`` (light
-strokes), ``otsu``, ``adaptive`` (mean / gaussian), ``open`` / ``close`` (morphology) and ``canny``.
+strokes), ``otsu``, ``adaptive`` (mean / gaussian), ``open`` / ``close`` (morphology), ``canny``,
+``gamma``, ``illumination`` (background correction), ``unsharp``, ``local_contrast`` and ``invert``.
 
 :func:`compare_smoothing` measures the gaussian-vs-bilateral trade-off on one image (noise removed
 vs edge contrast kept). These are image-processing measurements, not archaeological ones: a
@@ -97,9 +98,40 @@ def _canny(g: np.ndarray, low: float = 50, high: float = 140, aperture: int = 3)
     return cv2.Canny(g, low, high, apertureSize=aperture)
 
 
+def _gamma(g: np.ndarray, gamma: float = 1.0) -> np.ndarray:
+    """Power-law tone curve; gamma < 1 brightens shadows, > 1 darkens highlights."""
+    lut = np.clip(((np.arange(256) / 255.0) ** gamma) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return cv2.LUT(g, lut)
+
+
+def _illumination(g: np.ndarray, sigma_frac: float = 0.08) -> np.ndarray:
+    """Background (uneven lighting) correction: divide by a heavily blurred copy, then stretch to 0-255."""
+    sigma = max(2.0, sigma_frac * max(g.shape))
+    bg = cv2.GaussianBlur(g.astype(np.float32), (0, 0), sigma) + 1.0
+    flat = g.astype(np.float32) / bg
+    lo, hi = np.percentile(flat, (0.5, 99.5))
+    return np.clip((flat - lo) / max(hi - lo, 1e-6) * 255.0, 0, 255).astype(np.uint8)
+
+
+def _unsharp(g: np.ndarray, amount: float = 0.6, sigma: float = 1.5) -> np.ndarray:
+    """Unsharp mask (input + amount * (input - blurred)). Apply after ``bilateral`` for edge-preserving sharpening."""
+    return cv2.addWeighted(g, 1.0 + amount, cv2.GaussianBlur(g, (0, 0), sigma), -amount, 0)
+
+
+def _local_contrast(g: np.ndarray, sigma_frac: float = 0.03, amount: float = 1.0) -> np.ndarray:
+    """Large-radius unsharp mask: boosts mid-scale (stroke-sized) contrast without changing global tone."""
+    return _unsharp(g, amount=amount, sigma=max(1.0, sigma_frac * max(g.shape)))
+
+
+def _invert(g: np.ndarray) -> np.ndarray:
+    return cv2.bitwise_not(g)
+
+
 OPERATIONS: dict[str, Callable[..., np.ndarray]] = {
     "gaussian": _gaussian, "bilateral": _bilateral, "clahe": _clahe, "blackhat": _blackhat, "tophat": _tophat,
     "otsu": _otsu, "adaptive": _adaptive, "open": _open, "close": _close, "canny": _canny,
+    "gamma": _gamma, "illumination": _illumination, "unsharp": _unsharp, "local_contrast": _local_contrast,
+    "invert": _invert,
 }
 
 DEFAULT_VARIANTS: dict[str, list[Step]] = {

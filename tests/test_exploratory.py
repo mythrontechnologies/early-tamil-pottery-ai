@@ -296,12 +296,15 @@ def test_the_automatic_draft_appears_on_the_page_without_any_typing(monkeypatch:
     assert _research_digest() == before
 
 
-def test_without_a_provider_the_page_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_provider_the_page_says_why(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from streamlit import config
 
     monkeypatch.setenv(mode.ENV, "1")
     config.set_option("server.address", "127.0.0.1")
     monkeypatch.delenv(rec.KEY_ENV, raising=False)
+    for name in (rec.TOKEN_ENV, "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR"):   # no sign-in profile either
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     at = _ok(_image_page())
     assert any(rec.KEY_ENV in x.value for x in at.error)
     assert at.button(key="xp_auto").disabled

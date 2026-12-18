@@ -16,8 +16,10 @@ from PIL import Image
 
 from src.detection.proposals import rectify_quad
 from src.epigraphy.linguistic import LexicalIndex
+from src.exploratory import costs, imaging
 from src.exploratory import mapping as mp
 from src.exploratory import recognise as rec
+from src.exploratory import regions as rg
 from src.governance import access
 from src.workbench import images as wb
 from src.workbench import segmentation as seg
@@ -86,14 +88,35 @@ def _enhance(img: wb.Ingested) -> None:
         st.caption("Derived viewing aids. None of them is the correct image; the photograph is not changed.")
 
 
+def _polarity(img: wb.Ingested, xs: dict[str, Any]) -> dict[str, Any]:
+    if "polarity" not in xs:
+        xs["polarity"] = imaging.stroke_polarity(img.gray(1024))
+    return xs["polarity"]
+
+
 def _region(img: wb.Ingested, xs: dict[str, Any]) -> tuple[dict[str, float], str]:
     st.subheader("3. Inscription region")
-    light = st.toggle("The strokes are lighter than the surface (for the OpenCV tools)", key="xp_light")
+    pol = _polarity(img, xs)
+    light = st.toggle("The strokes are lighter than the surface (for the OpenCV tools)", key="xp_light",
+                      value=pol["choice"] == "light")
+    st.caption(f"Measured stroke polarity: **{pol['choice']}** (light {pol['scores']['light']} / dark "
+               f"{pol['scores']['dark']}; heuristic, unvalidated). Change the switch if the photograph shows "
+               "otherwise.")
     if st.button("Propose inscription regions (OpenCV)", key="xp_propose"):
-        xs["regions"] = [{"box": p["box"], "origin": mp.MACHINE} for p in wb.propose_regions(img, light_strokes=light)]
+        cand = rg.candidates(img.rgb, image_sha256=img.sha256, polarity="light" if light else "dark")
+        xs["regions"] = [{"box": c["box"], "origin": mp.MACHINE, "quality": c["quality"], "evidence": c["evidence"]}
+                         for c in cand["candidates"]]
         st.session_state.pop("xp_region", None)
         if not xs["regions"]:
             st.info("Nothing was proposed. That does not mean there is no inscription: draw the region by hand.")
+    if any("quality" in r for r in xs["regions"]):
+        with st.expander("Region evidence (heuristic ranking, not a probability; not a detection)"):
+            _table(["Region", "Quality", "Stroke-like marks", "Orientation spread", "Along long edges", "Blobs",
+                    "Outside object"],
+                   [[str(i), f"{r['quality']:.2f}", str(r["evidence"]["stroke_like_marks"]),
+                     f"{r['evidence']['orientation_entropy']:.2f}", f"{r['evidence']['edge_aligned_fraction']:.0%}",
+                     f"{r['evidence']['blob_fraction']:.0%}", f"{r['evidence']['outside_object_fraction']:.0%}"]
+                    for i, r in enumerate(xs["regions"], 1) if "quality" in r])
     regions = xs["regions"]
     names = [AUTO, WHOLE, *[f"Region {i}" for i in range(1, len(regions) + 1)], HAND]
     pick = st.radio("Region to read", names, horizontal=True, key="xp_region", index=2 if regions else 0)
@@ -163,17 +186,23 @@ def _key(record: dict[str, Any]) -> str:
 def _signs_step(img: wb.Ingested, work: np.ndarray, record: dict[str, Any], xs: dict[str, Any]) -> list[dict[str, Any]]:
     key = _key(record)
     c = st.columns(3)
-    method = c[0].selectbox("Proposal method", seg.SIGN_METHODS, key="xp_method",
-                            format_func={"components": "Connected components", "contours": "Contours"}.__getitem__)
-    gap = c[1].slider("Join strokes closer than (%)", 0, 20, 0, key="xp_gap")
+    method = c[0].selectbox("Proposal method", ("refined", *seg.SIGN_METHODS), key="xp_method",
+                            format_func={"refined": "Multi-scale, merge / split (default)",
+                                         "components": "Connected components", "contours": "Contours"}.__getitem__)
+    gap = c[1].slider("Join strokes closer than (%)", 0, 20, 0, key="xp_gap", disabled=method == "refined",
+                      help="The multi-scale method tries several values itself.")
     direction = c[2].selectbox("Suggested reading direction", seg.DIRECTIONS, key="xp_dir",
                                format_func=lambda d: d.replace("_", " "))
     b = st.columns(3)
     signs: list[dict[str, Any]] = xs["signs"].setdefault(key, [])
     if b[0].button("Extract sign regions", key="xp_extract", type="primary"):
-        found = seg.propose_signs(work, _FULL, image_sha256=img.sha256, gap_fraction=gap / 100, method=method,
-                                  min_area_fraction=0.002)
-        signs[:] = [_sign(x, mp.MACHINE) for x in seg.order_boxes(found, direction)]
+        if method == "refined":      # the working copy already has dark strokes (inverted when they are light)
+            refined = seg.refine_signs(work, polarity="dark", image_sha256=img.sha256, direction=direction)
+            found = [p["box"] for p in refined["boxes"]]
+        else:
+            found = seg.order_boxes(seg.propose_signs(work, _FULL, image_sha256=img.sha256, gap_fraction=gap / 100,
+                                                      method=method, min_area_fraction=0.002), direction)
+        signs[:] = [_sign(x, mp.MACHINE) for x in found]
         if not signs:
             st.info("No sign region was proposed. Try another method or gap, or add boxes by hand.")
     if b[1].button("Add a sign box by hand", key="xp_add"):
@@ -336,13 +365,32 @@ def mapping_panel(text: str, *, lexicon: Any, mode: str, signs: list[dict[str, A
                        "exploratory_evidence_report.json", "application/json", key="xp_report", type="primary")
 
 
+def _region_views(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: np.ndarray,
+                  processing: dict[str, Any]) -> dict[str, Any]:
+    """Measured processed views and OpenCV sign proposals for the selected region (cached per region)."""
+    key = "views_" + _key(processing)
+    if key not in xs:
+        base = 255 - work if processing.get("inverted") else work            # the region as photographed
+        pol = imaging.stroke_polarity(base)
+        choice = pol["choice"] if pol["choice"] != "uncertain" else _polarity(img, xs)["choice"]
+        assessed = imaging.assess_variants(base, None if choice == "uncertain" else choice)
+        refined = seg.refine_signs(work, polarity="dark", image_sha256=img.sha256)
+        xs[key] = {"base": base, "polarity": choice, "assessed": assessed, "opencv_signs": refined}
+    return xs[key]
+
+
 def _analyse(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: np.ndarray,
-             processing: dict[str, Any], provider: rec.Provider) -> None:
+             processing: dict[str, Any], provider: rec.Provider, *, view: str, prompt: str) -> dict[str, Any]:
     """Two recognition passes on the selected region; the signs replace any earlier ones for it."""
     turned = "perspective_quad_percent" in processing or "rotation_degrees" in processing
     original = Image.fromarray(work) if turned else Image.fromarray(np.ascontiguousarray(
         wb.crop_box(np.asarray(img.rgb), box)))
-    result = rec.recognise(rec.Views(original, wb.variant(work, "clahe")[0]), provider, image_sha256=img.sha256)
+    rv = _region_views(img, xs, box, work, processing)
+    enhanced, chain = imaging.render(rv["base"], view, rv["polarity"])
+    result = rec.recognise(rec.Views(original, enhanced, enhanced_name=view, enhanced_chain=chain,
+                                     region_in_source=None if turned else box,
+                                     opencv_signs=[b["box"] for b in rv["opencv_signs"]["boxes"]]),
+                           provider, image_sha256=img.sha256, prompt=prompt)
     signs = []
     for found, end in zip(result["signs"], rec.word_ends(result["signs"]), strict=True):
         s = _sign(found["box_in_region"], mp.MACHINE)
@@ -351,7 +399,36 @@ def _analyse(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: 
         signs.append(s)
     key = _key(processing)
     xs["signs"][key] = signs
-    xs["auto"][key] = {**result, "reading": mp.assemble_signs(signs)}
+    out = {**result, "reading": mp.assemble_signs(signs)}
+    xs["auto"][key] = out
+    xs.setdefault("history", []).append({
+        "prompt": prompt, "view": view, "model": result["model"], "signs": len(signs), "reading": out["reading"],
+        "unreadable": result["uncertainty"]["unreadable"], "usd": result["cost"]["usd_estimate"],
+        "elapsed_s": result["elapsed_s"]})
+    return out
+
+
+def _estimate(img: wb.Ingested, box: dict[str, float], model: str, n_signs: int, locate: bool) -> dict[str, Any]:
+    """Pre-request estimate: sizes as they will be sent, the crop sheets from the OpenCV sign count."""
+    h = max(1, round(box["height"] * img.height_px))
+    w = max(1, round(box["width"] * img.width_px))
+    sent = imaging.resized_size(*((w, h) if max(w, h) >= imaging.MIN_LONG_EDGE else
+                                  (round(w * imaging.MIN_LONG_EDGE / max(w, h)),
+                                   round(h * imaging.MIN_LONG_EDGE / max(w, h)))),
+                                *imaging.TIERS[imaging.vision_tier(model)])
+    per = rec.signs_per_sheet(model)
+    n = max(1, n_signs)
+    rows = min(n, per) // rec.SHEET_COLUMNS + 1
+    parts = [costs.estimate_call(model, [sent, sent], len(rec.SYSTEM) + 900, rec.MAX_TOKENS),
+             costs.estimate_call(model, [(rec.SHEET_COLUMNS * rec.SHEET_CELL, rows * rec.SHEET_CELL)]
+                                 * (1 + (n - 1) // per), len(rec.SYSTEM) + 300, rec.MAX_TOKENS)]
+    if locate:
+        whole = imaging.resized_size(img.width_px, img.height_px, *imaging.TIERS[imaging.vision_tier(model)])
+        parts.append(costs.estimate_call(model, [whole], len(rec.SYSTEM) + 400, rec.MAX_TOKENS))
+    priced = all(p["priced"] for p in parts)
+    return {"requests": len(parts), "typical": sum(p["usd_typical"] or 0 for p in parts) if priced else None,
+            "maximum": sum(p["usd_maximum"] or 0 for p in parts) if priced else None,
+            "input_tokens": sum(p["input_tokens_estimate"] for p in parts)}
 
 
 def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: np.ndarray,
@@ -363,13 +440,38 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
         st.error(f"Automatic recognition cannot run: {reason}. The manual correction tools below still work.")
     else:
         st.caption(f"Sends this photograph (or the selected region) to Anthropic's API, model `{provider.model}`, "
-                   "billed to your API key. It is not a validated Tamil-Brahmi recogniser; its accuracy is unmeasured.")
+                   "billed to the configured Anthropic account. It is not a validated Tamil-Brahmi recogniser; its "
+                   "accuracy is unmeasured. A refused request is reported, never re-sent to another model.")
     auto_region = st.session_state.get("xp_region") == AUTO
-    clicked = st.button("Analyse inscription automatically", key="xp_auto", type="primary", disabled=provider is None)
+    rv = _region_views(img, xs, box, work, processing)
+    ranked = rv["assessed"]["ranked"]
+    kept = [a.name for a in rv["assessed"]["keep"]]
+    c = st.columns(2)
+    binary = {a.name for a in ranked if not a.model_view}
+    view = c[0].selectbox("Processed view sent with the photograph", [a.name for a in ranked], key="xp_view",
+                          index=0, format_func=lambda n: n.replace("_", " ") + (" (kept)" if n in kept else "")
+                          + (" (binary: loses faint strokes)" if n in binary else ""))
+    prompt = c[1].selectbox("Prompt variant", list(rec.PROMPTS), key="xp_prompt",
+                            index=list(rec.PROMPTS).index(rec.DEFAULT_PROMPT), format_func=lambda n: n.replace("_", " "))
+    with st.expander("Why this view? (label-free measurements; not recognition accuracy)"):
+        _table(["View", "Score", "Separation", "Fine strokes kept", "Spurious", "Clipped"],
+               [[a.name, f"{a.score:.3f}", f"{a.separation:.2f}", f"{a.retention:.0%}", f"{a.spurious:.0%}",
+                 f"{a.clipped:.0%}"] for a in ranked])
+        st.caption(f"Stroke polarity: {rv['polarity']} · {rv['assessed']['note']}")
+    model = provider.model if provider else rec.DEFAULT_MODEL
+    est = _estimate(img, box, model, len(rv["opencv_signs"]["boxes"]), auto_region and not xs.get("located"))
+    cost_text = (f"≈ ${est['typical']:.2f} typical, at most ${est['maximum']:.2f}" if est["typical"] is not None
+                 else "no price listed for this model")
+    agreed = st.checkbox(f"I accept {est['requests']} billable request(s), {cost_text} (estimate from list prices)",
+                         key="xp_confirm", disabled=provider is None)
+    again = st.checkbox("Send a new request even if this exact analysis already ran in this session", key="xp_again")
+    clicked = st.button("Analyse inscription automatically", key="xp_auto", type="primary",
+                        disabled=provider is None or not agreed)
     pending = xs.pop("pending", False)
+    cache_key = _key({**processing, "view": view, "prompt": prompt, "model": model})
     if provider is not None and (clicked or pending):
         try:
-            if clicked and auto_region:          # find the writing first, then rerun to cut it out
+            if clicked and auto_region and not xs.get("located"):   # find the writing first, then cut it out
                 with st.spinner("Finding the inscription…"):
                     found = rec.locate(img.rgb, provider, image_sha256=img.sha256)
                 if not found["regions"]:
@@ -381,12 +483,18 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
                     x, y = max(0.0, b["x"] - 0.01), max(0.0, b["y"] - 0.02)
                     xs["located"] = {"x": x, "y": y, "width": min(1.0 - x, b["width"] + 0.02),
                                      "height": min(1.0 - y, b["height"] + 0.04)}
-                    xs["location"] = {k: found[k] for k in ("provider", "model", "usage", "raw")}
+                    xs["location"] = {k: found[k] for k in ("provider", "model", "usage", "raw", "calls")}
+                    xs["regions"] += [{"box": r, "origin": mp.MACHINE} for r in found["regions"][1:]]
                     xs["pending"] = True
                     st.rerun()
+            elif cache_key in xs.setdefault("cache", {}) and not again:
+                xs["auto"][_key(processing)] = xs["cache"][cache_key]
+                xs["signs"][_key(processing)] = xs["cache"][cache_key]["_signs"]
+                st.info("Shown from this session's earlier identical analysis; no new request was sent.")
             else:
                 with st.spinner("Reading the signs (two passes; this can take a few minutes)…"):
-                    _analyse(img, xs, box, work, processing, provider)
+                    out = _analyse(img, xs, box, work, processing, provider, view=view, prompt=prompt)
+                xs["cache"][cache_key] = {**out, "_signs": list(xs["signs"][_key(processing)])}
         except (rec.RecognitionError, access.Withheld) as exc:
             st.error(f"No automatic reading: {exc}")
     result = xs["auto"].get(_key(processing))
@@ -397,8 +505,9 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
     if not signs:
         st.warning("The model reported no sign in this region.")
         return result
-    unread = sum(s["status"] == "unreadable" for s in signs)
-    st.write(f"**{len(signs)} signs** · {unread} unreadable · script: {result['script']} · model `{result['model']}`")
+    u = result.get("uncertainty") or rec.uncertainty_summary(signs)
+    st.write(f"**{len(signs)} signs** · {u['agreed_clear']} agreed clear · {u['passes_disagree']} passes disagree · "
+             f"{u['unreadable']} unreadable · script: {result['script']} · model `{result['model']}`")
     st.markdown("**Machine draft**")
     st.code(result["reading"], language=None, wrap_lines=True)
     st.html('<div style="overflow-x:auto"><table class="etp-table"><thead><tr><th>#</th><th>Crop</th><th>Reading</th>'
@@ -410,8 +519,21 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
                 f"<td>{e(', '.join(s['candidates']) or 'none')}</td>"
                 f"<td>{e(s['reading_in_context'] or '—')} / {e(s['reading_of_crop_alone'] or '—')}</td>"
                 f"<td>{e(s['visual_evidence'])}</td></tr>" for s in signs) + "</tbody></table></div>")
+    for problem in result.get("problems", []):
+        st.warning(problem)
     if result["limitations"]:
         st.caption(f"Model's stated limitations: {result['limitations']}")
+    cost = result.get("cost") or {}
+    st.caption(f"Provenance: model requested `{result.get('model_requested', result['model'])}`, served "
+               f"`{result['model']}` · prompt `{result.get('prompt_variant', rec.DEFAULT_PROMPT)}` version "
+               f"`{result.get('prompt_version', '—')}` · tokens in/out "
+               f"{cost.get('usage', {}).get('input_tokens', '—')}/{cost.get('usage', {}).get('output_tokens', '—')} · "
+               f"cost estimate ${cost.get('usd_estimate', '—')} · {result.get('elapsed_s', '—')} s · {u['calibration']}")
+    if len(xs.get("history", [])) > 1:
+        with st.expander(f"This photograph's analyses in this session ({len(xs['history'])})"):
+            _table(["Prompt", "View", "Model", "Signs", "Unreadable", "Reading", "USD", "Seconds"],
+                   [[h["prompt"], h["view"], h["model"], str(h["signs"]), str(h["unreadable"]), h["reading"],
+                     str(h["usd"]), str(h["elapsed_s"])] for h in xs["history"]])
     return result
 
 

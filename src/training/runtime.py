@@ -21,7 +21,7 @@ class DeviceError(RuntimeError):
 
 @dataclass(frozen=True)
 class DeviceInfo:
-    device: str                 # "cuda" or "cpu"
+    device: str                 # "cuda", "mps" or "cpu"
     requested: str
     cuda_available: bool
     gpu_name: str | None
@@ -33,17 +33,27 @@ class DeviceInfo:
         return asdict(self)
 
 
-def select_device(requested: str = "auto", *, mixed_precision: bool = True,
-                  cuda_available: bool | None = None) -> DeviceInfo:
-    """Resolve ``auto``/``cuda``/``cpu`` to a device.
+def mps_available() -> bool:
+    """Apple Metal (MPS) usable by this torch build on this machine."""
+    backend = getattr(torch.backends, "mps", None)
+    return bool(backend is not None and backend.is_available())
 
-    ``auto`` falls back to CPU (recording why). An explicit ``cuda`` request on a
-    machine without CUDA is an error, not a silent fallback. Mixed precision is enabled
-    only on CUDA. ``cuda_available`` can be injected so the fallback path is testable on
-    a GPU machine.
+
+def select_device(requested: str = "auto", *, mixed_precision: bool = True,
+                  cuda_available: bool | None = None, mps: bool | None = None) -> DeviceInfo:
+    """Resolve ``auto``/``cuda``/``mps``/``cpu`` to a device.
+
+    ``auto`` falls back to CPU (recording why). An explicit ``cuda`` or ``mps`` request on a
+    machine without it is an error, not a silent fallback. Mixed precision is enabled
+    only on CUDA. ``cuda_available`` / ``mps`` can be injected so each path is testable on
+    any machine.
+
+    ``mps`` (Apple Metal, on a Mac) is opt-in and never chosen by ``auto``: some operations
+    have no MPS kernel or differ numerically from CPU, so results recorded with ``auto``
+    stay reproducible.
     """
-    if requested not in ("auto", "cuda", "cpu"):
-        raise DeviceError(f"unknown device {requested!r}; use auto, cuda or cpu")
+    if requested not in ("auto", "cuda", "mps", "cpu"):
+        raise DeviceError(f"unknown device {requested!r}; use auto, cuda, mps or cpu")
     has_cuda = torch.cuda.is_available() if cuda_available is None else cuda_available
     name = mem = None
     if has_cuda and torch.cuda.is_available():
@@ -52,6 +62,10 @@ def select_device(requested: str = "auto", *, mixed_precision: bool = True,
 
     if requested == "cpu":
         return DeviceInfo("cpu", requested, has_cuda, name, mem, False)
+    if requested == "mps":
+        if not (mps_available() if mps is None else mps):
+            raise DeviceError("device=mps requested but Apple Metal (MPS) is not available in this torch build")
+        return DeviceInfo("mps", requested, has_cuda, "Apple Metal (MPS)", None, False)
     if requested == "cuda" and not has_cuda:
         raise DeviceError("device=cuda requested but CUDA is not available")
     if has_cuda:

@@ -174,6 +174,13 @@ class TestRuntime:
         with pytest.raises(DeviceError):
             select_device("cuda", cuda_available=False)
 
+    def test_mps_is_opt_in_and_never_chosen_by_auto(self):
+        assert select_device("auto", cuda_available=False, mps=True).device == "cpu"
+        info = select_device("mps", cuda_available=False, mps=True)
+        assert info.device == "mps" and not info.amp_enabled
+        with pytest.raises(DeviceError):
+            select_device("mps", cuda_available=False, mps=False)
+
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA device")
     def test_cuda_selected_when_available(self):
         info = select_device("auto")

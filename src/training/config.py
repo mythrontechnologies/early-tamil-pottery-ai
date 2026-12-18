@@ -209,8 +209,8 @@ class TrainingConfig:
             problems.append(f"imbalance.strategy: {exc}")
         if i.count_unit not in ("artifact", "image"):
             problems.append("imbalance.count_unit must be 'artifact' or 'image'")
-        if self.runtime.device not in ("auto", "cuda", "cpu"):
-            problems.append("runtime.device must be auto, cuda or cpu")
+        if self.runtime.device not in ("auto", "cuda", "mps", "cpu"):
+            problems.append("runtime.device must be auto, cuda, mps or cpu")
         if not 0.0 <= a.rotation_degrees <= 15.0:
             problems.append("augmentation.rotation_degrees must be in [0, 15]; larger rotations "
                             "reorient the text rather than simulate a photographer's hand")

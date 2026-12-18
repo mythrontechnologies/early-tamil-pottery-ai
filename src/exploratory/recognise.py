@@ -10,33 +10,50 @@ leaves the machine (src.governance.access). Nothing is written to disk.
 
 Checks applied to what the model returns:
 
+* every answer must match the requested JSON schema (structured outputs; re-validated here) or there is no result;
 * pass 1 reads the whole inscription in context; pass 2 reads each cut-out sign WITHOUT that context;
 * passes that disagree become alternatives, and either pass calling a sign unreadable is respected;
-* a box with no stroke pixels in it is unreadable, whatever the model said.
+* a box with no stroke pixels in it is unreadable, whatever the model said;
+* images are sent at exactly the size the model reads them (src.exploratory.imaging) and marked so that a model
+  which would resize them refuses instead, so returned pixel boxes map back to the photograph exactly;
+* a refused request (safety classifier) is reported, never re-sent to another model. Anthropic's server-side
+  fallback is OFF unless ``ETPAI_VISION_FALLBACK=default`` is set, and when it runs the serving model is recorded.
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
 import os
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import jsonschema
 import numpy as np
 from PIL import Image, ImageDraw
 
 from src.detection.proposals import ProposalConfig, stroke_map
 from src.governance import access
 
+from . import costs, imaging
+
 KEY_ENV = "ANTHROPIC_API_KEY"
+TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN"
 MODEL_ENV = "ETPAI_VISION_MODEL"
+TIMEOUT_ENV = "ETPAI_VISION_TIMEOUT"
+FALLBACK_ENV = "ETPAI_VISION_FALLBACK"
 DEFAULT_MODEL = "claude-opus-5-5"
-MAX_SIDE = 1568                 # sent as is: the model's pixel coordinates then match the image
+DEFAULT_TIMEOUT_S = 600.0
+EFFORT = "high"
+MAX_TOKENS = 64000
+MAX_SIDE = 1568                 # kept for callers; model input size now follows the model's tier (imaging.for_model)
 MAX_SIGNS = 80
 MIN_INK = 0.02                  # stroke pixels / box area below this: nothing is written there (heuristic)
+SHEET_COLUMNS, SHEET_CELL = 5, 220
 
 SYSTEM = """You examine photographs of inscribed pottery from early historic South India (Tamil-Brahmi, also
 Ashokan-type Brahmi and non-linguistic graffiti marks). Tamil-Brahmi is NOT modern Tamil script: identify signs by
@@ -44,6 +61,56 @@ Brahmi letter shapes (including the Tamil-specific letters for ḻ, ḷ, ṟ, �
 to modern Tamil or Latin letters. Report only what is visible in the pixels. If you cannot identify a sign, say it is
 unreadable and leave its value empty: an honest gap is correct, a guess presented as a reading is an error. Do not
 complete a word from memory of a published inscription. Transliterate in ISO 15919 (e.g. ka, kā, ṉ, ḻ)."""
+
+_CONTEXT_TAIL = (
+    "Give signs of one word the same word_index (number words 0, 1, 2 ... in reading order). For each word you may "
+    "offer a meaning in Tamil and English with your reason; leave both empty when you have no real basis or the "
+    "word has unreadable signs. Offer a sentence interpretation only if the words support one, otherwise leave it "
+    "empty.")
+
+#: Context-pass prompt variants. Same schema, so their outputs are comparable sign by sign. ``{w}``/``{h}`` = size.
+PROMPTS: dict[str, str] = {
+    "contextual": (
+        "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
+        "List every sign in reading order with a tight box in pixels of these images, your reading, other possible "
+        "readings, certainty and the visible strokes that support it. " + _CONTEXT_TAIL),
+    "describe_first": (
+        "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
+        "For each mark, first describe its strokes in visual_evidence (number of strokes, their directions, "
+        "junctions, hooks, loops, attached vowel markers) and only then decide the reading that this description "
+        "supports. List the marks in reading order with tight pixel boxes. If the description fits several letters "
+        "give them all as alternatives; if it fits none, mark the sign unreadable. " + _CONTEXT_TAIL),
+    "sign_by_sign": (
+        "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
+        "Work through the inscription one sign at a time in reading order. For each sign give a tight pixel box and "
+        "judge it from its own strokes, not from what a word would need; neighbouring signs may only help you find "
+        "where one sign ends and the next begins. " + _CONTEXT_TAIL),
+    "multi_hypothesis": (
+        "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
+        "List every sign in reading order with a tight pixel box. For every sign whose shape is compatible with more "
+        "than one letter (including different vowel markers or consonant variants), put your best reading in value "
+        "and EVERY other compatible letter in alternatives; do not drop an alternative because it makes a less "
+        "familiar word. " + _CONTEXT_TAIL),
+    "uncertainty_first": (
+        "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
+        "List every mark in reading order with a tight pixel box. Before reading a mark, decide whether it is "
+        "complete, damaged, partly lost at a break, or possibly not writing at all (scratch, crack, chip, "
+        "decoration); only a complete or clearly identifiable mark gets a value with certainty 'clear'. Damaged "
+        "marks are 'uncertain' with alternatives, and marks you cannot identify are 'unreadable' with an empty "
+        "value. " + _CONTEXT_TAIL),
+}
+DEFAULT_PROMPT = "contextual"
+VERIFY_PROMPT = (
+    "Each numbered cell (1 to {n}) is one cut-out mark from a potsherd, shown without its neighbours{sheets}. Judge "
+    "each cell only from its own strokes. Return one entry per cell with its index; mark it unreadable if it is "
+    "damage, partial, or not identifiable.")
+LOCATE_PROMPT = (
+    "The image is {w} x {h} pixels. Find every area with incised or painted writing on a pottery surface (not museum "
+    "labels or printed signs). Give one tight box per line of writing, in pixels of this image, longest first, and "
+    "say whether the strokes are lighter or darker than the surface. Return no region if there is no such writing.")
+SCRIPT_PROMPT = (
+    "The image is one region of a potsherd. Say which script or mark system its marks belong to, judged from the "
+    "letter shapes only, and describe the shapes that decided it. If the marks are not writing, say 'none'.")
 
 
 class RecognitionError(RuntimeError):
@@ -59,19 +126,30 @@ _CERT = {"type": "string", "enum": ["clear", "uncertain", "unreadable"]}
 _BOX = {"x0": _INT, "y0": _INT, "x1": _INT, "y1": _INT}
 _SIGN = {"value": _STR, "brahmi": _STR, "alternatives": {"type": "array", "items": _STR}, "certainty": _CERT,
          "visual_evidence": _STR}
+_SCRIPTS = ["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]
 
 LOCATE_SCHEMA = _obj({
     "inscription_present": {"type": "boolean"},
     "regions": {"type": "array", "items": _obj({**_BOX, "description": _STR})},
     "strokes": {"type": "string", "enum": ["lighter", "darker", "unclear"]}})
 READ_SCHEMA = _obj({
-    "script": {"type": "string", "enum": ["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]},
+    "script": {"type": "string", "enum": _SCRIPTS},
     "reading_direction": _STR,
     "signs": {"type": "array", "items": _obj({**_BOX, **_SIGN, "word_index": _INT})},
     "words": {"type": "array", "items": _obj({"word_index": _INT, "meaning_ta": _STR, "meaning_en": _STR,
                                               "reason": _STR})},
     "sentence_ta": _STR, "sentence_en": _STR, "limitations": _STR})
 VERIFY_SCHEMA = _obj({"signs": {"type": "array", "items": _obj({"index": _INT, **_SIGN})}})
+SCRIPT_SCHEMA = _obj({"script": {"type": "string", "enum": _SCRIPTS}, "evidence": _STR})
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:12]
+
+
+#: Identifies the exact instructions and output contract; recorded with every result.
+PROMPT_VERSION = _digest(SYSTEM, json.dumps(PROMPTS, sort_keys=True), VERIFY_PROMPT, LOCATE_PROMPT, SCRIPT_PROMPT,
+                         json.dumps([LOCATE_SCHEMA, READ_SCHEMA, VERIFY_SCHEMA, SCRIPT_SCHEMA], sort_keys=True))
 
 
 class Provider(Protocol):
@@ -79,38 +157,122 @@ class Provider(Protocol):
     model: str
 
     def complete(self, system: str, prompt: str, images: list[bytes], schema: dict[str, Any]) -> dict[str, Any]:
-        """``{"data": <object matching schema>, "model": <served model>, "usage": {...}}``."""
+        """``{"data": <object matching schema>, "model": <served model>, "usage": {...}}`` (+ optional "request")."""
         ...
+
+
+def credentials_source() -> tuple[str | None, str]:
+    """(which kind of Anthropic credential the SDK would use, or None; a reason when None). Never reads a value
+    into the result: only the kind ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "profile", "federation")."""
+    if os.environ.get(KEY_ENV):
+        return KEY_ENV, ""
+    if os.environ.get(TOKEN_ENV):
+        return TOKEN_ENV, ""
+    try:
+        from anthropic.lib.credentials import default_credentials
+    except ImportError:
+        return None, ""
+    try:
+        found = default_credentials()
+    except Exception as exc:  # noqa: BLE001 - a broken configuration is reported, never raised into the page
+        # The SDK's own explanation names files and profile names only, never a credential value.
+        return None, f"the Anthropic sign-in configuration cannot be used: {str(exc)[:300]}"
+    if found is None:
+        return None, ""
+    kind = type(getattr(found, "provider", found)).__name__.lower()
+    return ("federation" if "workload" in kind else "profile"), ""
+
+
+def unavailable_reason() -> str:
+    """Why automatic recognition cannot run; empty when it can."""
+    try:
+        import anthropic  # noqa: F401
+    except ImportError:
+        return "the 'anthropic' package is not installed (pip install anthropic)"
+    source, problem = credentials_source()
+    if source is None:
+        return problem or (f"no Anthropic credentials: the environment variable {KEY_ENV} is not set in the shell "
+                           "that started the application, and no 'ant auth login' sign-in was found")
+    return ""
+
+
+def _usage(u: Any) -> dict[str, int]:
+    out = {"input_tokens": int(u.input_tokens), "output_tokens": int(u.output_tokens)}
+    for k in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+        v = getattr(u, k, None)
+        if v:
+            out[k] = int(v)
+    return out
 
 
 class AnthropicProvider:
     name = "anthropic"
 
-    def __init__(self, model: str | None = None) -> None:
+    def __init__(self, model: str | None = None, *, timeout: float | None = None) -> None:
         self.model = model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
+        self.timeout = timeout or float(os.environ.get(TIMEOUT_ENV) or DEFAULT_TIMEOUT_S)
+        self.fallback = os.environ.get(FALLBACK_ENV, "").strip().lower() == "default"
 
     def complete(self, system: str, prompt: str, images: list[bytes], schema: dict[str, Any]) -> dict[str, Any]:
         import anthropic
 
-        content: list[dict[str, Any]] = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                         "data": base64.standard_b64encode(b).decode("ascii")}} for b in images]
+        content: list[dict[str, Any]] = []
+        for n, b in enumerate(images, 1):
+            if len(images) > 1:
+                content.append({"type": "text", "text": f"Image {n}:"})
+            content.append({"type": "image",
+                            "source": {"type": "base64", "media_type": "image/jpeg" if b[:2] == b"\xff\xd8"
+                                       else "image/png", "data": base64.standard_b64encode(b).decode("ascii")},
+                            "transformations": {"oversized_image": "error"}})
         content.append({"type": "text", "text": prompt})
         messages: Any = [{"role": "user", "content": content}]
+        extra: dict[str, Any] = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} \
+            if self.fallback else {}
+        output_config: Any = {"effort": EFFORT, "format": {"type": "json_schema", "schema": schema}}
+        started = time.monotonic()
         try:
-            with anthropic.Anthropic().beta.messages.stream(
-                    model=self.model, max_tokens=32000, system=system,
-                    messages=messages,
-                    output_config={"effort": "high", "format": {"type": "json_schema", "schema": schema}},
-                    betas=["server-side-fallback-2026-07-01"], fallbacks="default") as stream:
+            client = anthropic.Anthropic(timeout=self.timeout, max_retries=2)
+            with client.beta.messages.stream(
+                    model=self.model, max_tokens=MAX_TOKENS, system=system, messages=messages,
+                    output_config=output_config,
+                    **extra) as stream:
                 msg = stream.get_final_message()
         except anthropic.AuthenticationError as exc:
-            raise RecognitionError(f"the API rejected the key in {KEY_ENV} (HTTP 401). Set a valid key in the shell that starts the "
-                                   "application, then restart it") from exc
+            raise RecognitionError("the API rejected the credentials (HTTP 401): set a valid key in the shell that "
+                                   "starts the application, or sign in again, then restart it. Not retried") from exc
+        except anthropic.PermissionDeniedError as exc:
+            raise RecognitionError(f"the credentials may not use this model or feature (HTTP 403): {exc.message}") \
+                from exc
+        except anthropic.NotFoundError as exc:
+            raise RecognitionError(f"model {self.model!r} was not found for these credentials (HTTP 404)") from exc
+        except anthropic.RateLimitError as exc:
+            raise RecognitionError("rate limited (HTTP 429) after the SDK's retries; try again later") from exc
+        except anthropic.BadRequestError as exc:
+            if "credit balance" in str(exc.message).lower():
+                raise RecognitionError("the API account has insufficient credit (HTTP 400); add credit in the Claude "
+                                       "Console. Not retried") from exc
+            raise RecognitionError(f"the API refused the request (HTTP 400): {exc.message}") from exc
         except anthropic.APIStatusError as exc:
-            raise RecognitionError(f"the API refused the request (HTTP {exc.status_code}): {exc.message}") from exc
+            raise RecognitionError(f"the API returned an error (HTTP {exc.status_code}): {exc.message}") from exc
+        except anthropic.APITimeoutError as exc:
+            raise RecognitionError(f"no answer within {self.timeout:.0f} s (after retries); try again or set "
+                                   f"{TIMEOUT_ENV}") from exc
         except anthropic.APIConnectionError as exc:
             raise RecognitionError("the API could not be reached; check the network") from exc
+        fallback_used = any(getattr(b, "type", "") == "fallback" for b in msg.content) or any(
+            getattr(i, "type", "") == "fallback_message" for i in (getattr(msg.usage, "iterations", None) or []))
+        request = {"request_id": getattr(msg, "_request_id", None), "stop_reason": msg.stop_reason,
+                   "model_requested": self.model, "model_served": msg.model, "fallback_used": fallback_used,
+                   "elapsed_s": round(time.monotonic() - started, 2), "images": len(images),
+                   "image_bytes": sum(len(b) for b in images), "effort": EFFORT, "max_tokens": MAX_TOKENS}
+        if msg.stop_reason == "refusal":
+            details = getattr(msg, "stop_details", None)
+            category = getattr(details, "category", None) if details else None
+            raise RecognitionError("the model declined to answer (safety classifier"
+                                   + (f", category {category}" if category else "")
+                                   + "). The request is not re-sent to another model")
+        if msg.stop_reason == "max_tokens":
+            raise RecognitionError(f"the answer was cut off at the {MAX_TOKENS}-token limit; select a smaller region")
         if msg.stop_reason != "end_turn":
             raise RecognitionError(f"the model did not finish its answer (stop reason: {msg.stop_reason})")
         text = "".join(b.text for b in msg.content if b.type == "text")
@@ -118,23 +280,38 @@ class AnthropicProvider:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
             raise RecognitionError("the model's answer was not the requested structure") from exc
-        return {"data": data, "model": msg.model,
-                "usage": {"input_tokens": msg.usage.input_tokens, "output_tokens": msg.usage.output_tokens}}
-
-
-def unavailable_reason() -> str:
-    """Why automatic recognition cannot run; empty when it can."""
-    if not os.environ.get(KEY_ENV):
-        return f"the environment variable {KEY_ENV} is not set in the shell that started the application"
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        return "the 'anthropic' package is not installed (pip install anthropic)"
-    return ""
+        return {"data": data, "model": msg.model, "usage": _usage(msg.usage), "request": request}
 
 
 def configured_provider() -> Provider | None:
     return None if unavailable_reason() else AnthropicProvider()
+
+
+def _relaxed(schema: Any) -> Any:
+    """The schema without ``additionalProperties: false``: required fields and types are checked, extra keys are
+    tolerated (the API's strict mode already enforces them; test stand-ins may add some)."""
+    if isinstance(schema, dict):
+        return {k: _relaxed(v) for k, v in schema.items() if not (k == "additionalProperties" and v is False)}
+    if isinstance(schema, list):
+        return [_relaxed(v) for v in schema]
+    return schema
+
+
+def _call(provider: Provider, system: str, prompt: str, images: list[imaging.ModelImage],
+          schema: dict[str, Any], purpose: str) -> dict[str, Any]:
+    """One provider call; the answer is validated against the schema, and provenance is attached."""
+    out = provider.complete(system, prompt, [i.png for i in images], schema)
+    try:
+        jsonschema.validate(out.get("data"), _relaxed(schema))
+    except jsonschema.ValidationError as exc:
+        where = "/".join(str(p) for p in exc.absolute_path) or "(top level)"
+        raise RecognitionError(f"the model's answer did not match the requested structure at {where}") from exc
+    model = out.get("model") or provider.model
+    record = {"purpose": purpose, "provider": provider.name, "model_requested": provider.model, "model": model,
+              "usage": out.get("usage") or {}, "usd_estimate": costs.usage_cost(model, out.get("usage") or {}),
+              "images_sent": [i.record() for i in images], "prompt_sha12": _digest(system, prompt),
+              **{k: v for k, v in (out.get("request") or {}).items() if k not in ("images",)}}
+    return {"data": out["data"], "model": model, "usage": out.get("usage") or {}, "record": record}
 
 
 # --------------------------------------------------------------------------- images
@@ -172,7 +349,7 @@ def _crop(image: Image.Image, box: dict[str, float], pad: float = 0.08) -> Image
                        min(h, round((box["y"] + box["height"] + py) * h))))
 
 
-def _sheet(crops: list[Image.Image], cell: int = 220, columns: int = 5) -> Image.Image:
+def _sheet(crops: list[Image.Image], cell: int = SHEET_CELL, columns: int = SHEET_COLUMNS, start: int = 1) -> Image.Image:
     """Numbered cut-outs on a grid: each sign without its neighbours."""
     rows = (len(crops) + columns - 1) // columns
     sheet = Image.new("RGB", (cell * columns, cell * rows), (40, 40, 40))
@@ -183,8 +360,23 @@ def _sheet(crops: list[Image.Image], cell: int = 220, columns: int = 5) -> Image
         x, y = (i % columns) * cell, (i // columns) * cell
         sheet.paste(c, (x + (cell - c.width) // 2, y + 20))
         d.rectangle((x, y, x + cell - 1, y + cell - 1), outline=(255, 255, 255))
-        d.text((x + 6, y + 4), str(i + 1), fill=(255, 255, 0))
+        d.text((x + 6, y + 4), str(start + i), fill=(255, 255, 0))
     return sheet
+
+
+def signs_per_sheet(model: str, cell: int = SHEET_CELL, columns: int = SHEET_COLUMNS) -> int:
+    """How many cells fit on one sheet that the model reads without resizing it (so cells keep their size)."""
+    rows = 1
+    while imaging.resized_size(cell * columns, cell * (rows + 1), *imaging.TIERS[imaging.vision_tier(model)]) == \
+            (cell * columns, cell * (rows + 1)):
+        rows += 1
+    return rows * columns
+
+
+def sheets(crops: list[Image.Image], model: str) -> list[Image.Image]:
+    """The crops on as many numbered sheets as needed; numbering continues across sheets."""
+    per = signs_per_sheet(model)
+    return [_sheet(crops[i:i + per], start=i + 1) for i in range(0, len(crops), per)]
 
 
 def ink_fraction(gray: np.ndarray, box: dict[str, float]) -> float:
@@ -199,27 +391,44 @@ def ink_fraction(gray: np.ndarray, box: dict[str, float]) -> float:
     return best
 
 
+def _iou(a: dict[str, float], b: dict[str, float]) -> float:
+    iw = max(0.0, min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"]))
+    ih = max(0.0, min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"]))
+    inter = iw * ih
+    union = a["width"] * a["height"] + b["width"] * b["height"] - inter
+    return inter / union if union > 0 else 0.0
+
+
 # --------------------------------------------------------------------------- recognition
 
 
 def locate(rgb: Image.Image, provider: Provider, *, image_sha256: str) -> dict[str, Any]:
     """Where the writing is, on the whole photograph."""
     access.require_machine_output(image_sha256)
-    img = fit(rgb)
-    out = provider.complete(SYSTEM, (
-        f"The image is {img.width} x {img.height} pixels. Find every area with incised or painted writing on a "
-        "pottery surface (not museum labels or printed signs). Give one tight box per line of writing, in pixels of "
-        "this image, longest first, and say whether the strokes are lighter or darker than the surface. Return no "
-        "region if there is no such writing."), [_png(img)], LOCATE_SCHEMA)
+    img = imaging.for_model(rgb, provider.model)
+    out = _call(provider, SYSTEM, LOCATE_PROMPT.format(w=img.width, h=img.height), [img], LOCATE_SCHEMA, "locate")
     regions = [b for r in out["data"]["regions"] if (b := _box(r, img.width, img.height))]
     return {"regions": regions, "light_strokes": out["data"]["strokes"] == "lighter", "model": out["model"],
-            "usage": out["usage"], "provider": provider.name, "raw": out["data"]}
+            "usage": out["usage"], "provider": provider.name, "raw": out["data"], "calls": [out["record"]],
+            "prompt_version": PROMPT_VERSION}
+
+
+def identify_script(region: Image.Image, provider: Provider, *, image_sha256: str) -> dict[str, Any]:
+    """A separate script-identification answer for one region (no reading)."""
+    access.require_machine_output(image_sha256)
+    img = imaging.for_model(region, provider.model, min_long_edge=imaging.MIN_LONG_EDGE)
+    out = _call(provider, SYSTEM, SCRIPT_PROMPT, [img], SCRIPT_SCHEMA, "script")
+    return {**out["data"], "model": out["model"], "calls": [out["record"]], "prompt_version": PROMPT_VERSION}
 
 
 @dataclass
 class Views:
     original: Image.Image          # the region cut from the photograph
-    enhanced: np.ndarray           # the same region, contrast-enhanced grayscale
+    enhanced: np.ndarray           # the same region, processed grayscale (same geometry as ``original``)
+    enhanced_name: str = "clahe"
+    enhanced_chain: list[dict[str, Any]] = field(default_factory=list)
+    region_in_source: dict[str, float] | None = None    # the region's box in the photograph, when not rotated/warped
+    opencv_signs: list[dict[str, float]] = field(default_factory=list)  # OpenCV sign proposals, region-normalised
 
 
 def _values(sign: dict[str, Any]) -> list[str]:
@@ -228,70 +437,191 @@ def _values(sign: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(v for v in clean if v))
 
 
+def _primary(sign: dict[str, Any] | None) -> str:
+    """The sign's own reading after cleaning; empty when unreadable or nothing usable remains (e.g. '?')."""
+    if not sign or sign["certainty"] == "unreadable":
+        return ""
+    return "".join(c for c in sign["value"] if not c.isspace() and c not in "[]/?")
+
+
 def _merge(first: dict[str, Any], second: dict[str, Any] | None, ink: float) -> tuple[str, str, list[str]]:
     """(value for the transcription, status, candidate list). Empty value = unreadable."""
     a, b = _values(first), _values(second) if second else []
     candidates = list(dict.fromkeys([*a, *b]))
-    if (ink < MIN_INK or second is None or "unreadable" in (first["certainty"], second["certainty"])
-            or not first["value"] or not second["value"]):
+    pa, pb = _primary(first), _primary(second)
+    if ink < MIN_INK or second is None or not pa or not pb:
         return "", "unreadable", candidates
-    if a[0] == b[0]:
-        return a[0], "clear" if first["certainty"] == second["certainty"] == "clear" else "uncertain", candidates
-    return f"{a[0]}/{b[0]}", "uncertain", candidates
+    if pa == pb:
+        return pa, "clear" if first["certainty"] == second["certainty"] == "clear" else "uncertain", candidates
+    return f"{pa}/{pb}", "uncertain", candidates
 
 
-def recognise(views: Views, provider: Provider, *, image_sha256: str) -> dict[str, Any]:
-    """Signs in reading order with alternatives, uncertainty, boxes (relative to the region) and provenance."""
+def _verify_answers(data: dict[str, Any], n: int) -> tuple[dict[int, dict[str, Any]], list[str]]:
+    """Crop-pass answers by cell index; out-of-range and repeated indexes are dropped and reported."""
+    out: dict[int, dict[str, Any]] = {}
+    problems = []
+    for s in data["signs"]:
+        i = s["index"]
+        if not 1 <= i <= n:
+            problems.append(f"crop pass returned cell {i}, outside 1..{n}; ignored")
+        elif i in out:
+            problems.append(f"crop pass returned cell {i} twice; the second answer was ignored")
+        else:
+            out[i] = s
+    missing = [i for i in range(1, n + 1) if i not in out]
+    if missing:
+        problems.append(f"crop pass gave no answer for cell(s) {missing}: those signs are unreadable")
+    return out, problems
+
+
+def recognise(views: Views, provider: Provider, *, image_sha256: str, prompt: str = DEFAULT_PROMPT) -> dict[str, Any]:
+    """Signs in reading order with alternatives, uncertainty, boxes (relative to the region and, when known, the
+    photograph) and provenance."""
     access.require_machine_output(image_sha256)
-    original = fit(views.original)
-    w, h = original.size
-    enhanced = Image.fromarray(views.enhanced).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
-    first = provider.complete(SYSTEM, (
-        f"Two views of one region, both {w} x {h} pixels: the photograph, then a contrast-enhanced grayscale copy. "
-        "List every sign in reading order with a tight box in pixels of these images, your reading, other possible "
-        "readings, certainty and the visible strokes that support it. Give signs of one word the same word_index "
-        "(number words 0, 1, 2 ... in reading order). For each word you may offer a meaning in Tamil and English "
-        "with your reason; leave both empty when you have no real basis or the word has unreadable signs. Offer a "
-        "sentence interpretation only if the words support one, otherwise leave it empty."),
-        [_png(original), _png(enhanced)], READ_SCHEMA)
+    if prompt not in PROMPTS:
+        raise ValueError(f"unknown prompt variant {prompt!r}; known: {sorted(PROMPTS)}")
+    started = time.monotonic()
+    original = imaging.for_model(views.original, provider.model, min_long_edge=imaging.MIN_LONG_EDGE)
+    w, h = original.width, original.height
+    original_img = Image.open(io.BytesIO(original.png)).convert("RGB")
+    enhanced_img = Image.fromarray(views.enhanced).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+    enhanced = imaging.for_model(enhanced_img, provider.model)
+    text = PROMPTS[prompt].format(w=w, h=h, view=views.enhanced_name.replace("_", " "))
+    first = _call(provider, SYSTEM, text, [original, enhanced], READ_SCHEMA, "read_in_context")
     data = first["data"]
     found = [(s, b) for s in data["signs"][:MAX_SIGNS] if (b := _box(s, w, h))]
+    dropped = len(data["signs"][:MAX_SIGNS]) - len(found)
+    problems = [f"{dropped} sign box(es) from the context pass were empty or outside the image; dropped"] if dropped \
+        else []
+    if len(data["signs"]) > MAX_SIGNS:
+        problems.append(f"only the first {MAX_SIGNS} of {len(data['signs'])} signs were kept")
     second: dict[int, dict[str, Any]] = {}
-    calls = [first]
-    crops = [_crop(original, b) for _, b in found]
+    calls = [first["record"]]
+    crops = [_crop(original_img, b) for _, b in found]
     if found:
-        check = provider.complete(SYSTEM, (
-            f"Each numbered cell (1 to {len(crops)}) is one cut-out mark from a potsherd, shown without its "
-            "neighbours. Judge each cell only from its own strokes. Return one entry per cell with its index; mark "
-            "it unreadable if it is damage, partial, or not identifiable."), [_png(_sheet(crops))], VERIFY_SCHEMA)
-        calls.append(check)
-        second = {s["index"]: s for s in check["data"]["signs"]}
-    gray = np.asarray(original.convert("L"))
+        pages = [imaging.for_model(s, provider.model) for s in sheets(crops, provider.model)]
+        note = f" (on {len(pages)} sheets, numbered continuously)" if len(pages) > 1 else ""
+        check = _call(provider, SYSTEM, VERIFY_PROMPT.format(n=len(crops), sheets=note), pages, VERIFY_SCHEMA,
+                      "read_crops_alone")
+        calls.append(check["record"])
+        second, issues = _verify_answers(check["data"], len(crops))
+        problems += issues
+    gray = np.asarray(original_img.convert("L"))
     signs = []
     for i, ((s, box), crop) in enumerate(zip(found, crops, strict=True), 1):
         ink = ink_fraction(gray, box)
         value, status, candidates = _merge(s, second.get(i), ink)
         png = _png(crop)
+        best = max((_iou(box, o) for o in views.opencv_signs), default=None)
         signs.append({
             "index": i, "box_in_region": box, "word_index": s["word_index"], "value": value, "status": status,
             "brahmi": s["brahmi"] if status != "unreadable" else "", "candidates": candidates,
-            "reading_in_context": s["value"], "reading_of_crop_alone": second.get(i, {}).get("value", ""),
-            "visual_evidence": s["visual_evidence"], "stroke_fraction": round(ink, 4),
+            "reading_in_context": s["value"], "certainty_in_context": s["certainty"],
+            "reading_of_crop_alone": second.get(i, {}).get("value", ""),
+            "certainty_of_crop_alone": second.get(i, {}).get("certainty", "no answer"),
+            "visual_evidence": s["visual_evidence"],
+            "visual_evidence_crop_alone": second.get(i, {}).get("visual_evidence", ""),
+            "stroke_fraction": round(ink, 4),
+            "box_in_source": imaging.region_to_source(box, views.region_in_source) if views.region_in_source
+            else None,
+            "opencv_box_agreement_iou": round(best, 3) if best is not None else None,
             "crop_sha256": hashlib.sha256(png).hexdigest(),
             "crop_png_base64": base64.standard_b64encode(png).decode("ascii")})
     return {
         "status": "MACHINE-GENERATED / PROVISIONAL / UNVERIFIED", "provider": provider.name,
-        "model": first["model"], "script": data["script"], "reading_direction": data["reading_direction"],
+        "model": first["model"], "model_requested": provider.model, "prompt_variant": prompt,
+        "prompt_version": PROMPT_VERSION, "script": data["script"], "reading_direction": data["reading_direction"],
         "signs": signs, "words": data["words"], "sentence_ta": data["sentence_ta"],
-        "sentence_en": data["sentence_en"], "limitations": data["limitations"],
-        "views_sha256": {"original": hashlib.sha256(_png(original)).hexdigest(),
-                         "enhanced": hashlib.sha256(_png(enhanced)).hexdigest()},
-        "usage": [c["usage"] for c in calls], "model_answers": [c["data"] for c in calls]}
+        "sentence_en": data["sentence_en"], "limitations": data["limitations"], "problems": problems,
+        "uncertainty": uncertainty_summary(signs),
+        "views": {"original": original.record(), "enhanced": {**enhanced.record(), "name": views.enhanced_name,
+                                                               "chain": views.enhanced_chain}},
+        "views_sha256": {"original": hashlib.sha256(original.png).hexdigest(),
+                         "enhanced": hashlib.sha256(enhanced.png).hexdigest()},
+        "usage": [c["usage"] for c in calls], "calls": calls, "cost": costs.total(calls),
+        "elapsed_s": round(time.monotonic() - started, 2),
+        "model_answers": [first["data"], *([check["data"]] if found else [])]}
+
+
+def uncertainty_summary(signs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts by kind of uncertainty. Statuses come from agreement between passes and the stroke check; the
+    model's own 'certainty' words are self-reports, not calibrated probabilities."""
+    def n(pred: Any) -> int:
+        return sum(1 for s in signs if pred(s))
+
+    return {"signs": len(signs),
+            "agreed_clear": n(lambda s: s["status"] == "clear"),
+            "agreed_uncertain": n(lambda s: s["status"] == "uncertain" and "/" not in s["value"]),
+            "passes_disagree": n(lambda s: "/" in s["value"]),
+            "unreadable": n(lambda s: s["status"] == "unreadable"),
+            "unreadable_no_strokes": n(lambda s: s["status"] == "unreadable" and s["stroke_fraction"] < MIN_INK),
+            "with_alternatives": n(lambda s: len(s["candidates"]) > 1),
+            "calibration": "none: no verified labels exist to calibrate against; statuses are rules, not "
+                           "probabilities"}
+
+
+def compare_prompts(views: Views, provider: Provider, *, image_sha256: str,
+                    variants: list[str] | None = None) -> dict[str, Any]:
+    """Run several context-pass prompt variants on the same region and compare them WITHOUT ground truth:
+    how many signs each finds, how many it leaves unreadable, how often the crop-alone pass agrees with it, and how
+    the variants agree with each other. None of these is accuracy; the most complete-looking reading is not
+    preferred."""
+    variants = variants or list(PROMPTS)
+    runs = {v: recognise(copy.copy(views), provider, image_sha256=image_sha256, prompt=v) for v in variants}
+    table = {}
+    for v, r in runs.items():
+        signs = r["signs"]
+        both = [s for s in signs if s["reading_of_crop_alone"] and s["reading_in_context"]]
+        table[v] = {"signs": len(signs), "unreadable": r["uncertainty"]["unreadable"],
+                    "crop_alone_agrees": round(sum(_primary({"value": s["reading_in_context"],
+                                                             "certainty": "clear"}) ==
+                                                   _primary({"value": s["reading_of_crop_alone"],
+                                                             "certainty": "clear"}) for s in both)
+                                               / len(both), 3) if both else None,
+                    "reading": [s["value"] for s in signs], "usd_estimate": r["cost"]["usd_estimate"]}
+    readings = {v: t["reading"] for v, t in table.items()}
+    pairwise = {f"{a}|{b}": _sequence_agreement(readings[a], readings[b])
+                for i, a in enumerate(variants) for b in variants[i + 1:]}
+    return {"variants": table, "pairwise_sequence_agreement": pairwise, "runs": runs,
+            "note": "Comparison without ground truth: agreement is consistency, not correctness. All views come "
+                    "from the same photograph, so agreement between them is not independent confirmation."}
+
+
+def _sequence_agreement(a: list[str], b: list[str]) -> float | None:
+    """1 - normalised edit distance between two sign sequences (each sign one token)."""
+    from src.evaluation.ocr import edit_distance
+
+    if not a and not b:
+        return None
+    return round(1.0 - edit_distance(a, b) / max(len(a), len(b)), 3)
 
 
 def word_ends(signs: list[dict[str, Any]]) -> list[bool]:
     return [i + 1 < len(signs) and signs[i + 1]["word_index"] != s["word_index"] for i, s in enumerate(signs)]
 
 
-__all__ = ["DEFAULT_MODEL", "KEY_ENV", "MIN_INK", "AnthropicProvider", "Provider", "RecognitionError", "Views",
-           "configured_provider", "fit", "ink_fraction", "locate", "recognise", "unavailable_reason", "word_ends"]
+__all__ = [
+    "DEFAULT_MODEL",
+    "DEFAULT_PROMPT",
+    "KEY_ENV",
+    "MIN_INK",
+    "PROMPTS",
+    "PROMPT_VERSION",
+    "AnthropicProvider",
+    "Provider",
+    "RecognitionError",
+    "Views",
+    "compare_prompts",
+    "configured_provider",
+    "credentials_source",
+    "fit",
+    "identify_script",
+    "ink_fraction",
+    "locate",
+    "recognise",
+    "sheets",
+    "signs_per_sheet",
+    "unavailable_reason",
+    "uncertainty_summary",
+    "word_ends",
+]

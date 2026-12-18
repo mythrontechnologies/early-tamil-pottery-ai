@@ -694,7 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch", type=int, default=128)
     s.add_argument("--arch", choices=("small_cnn", "resnet18"), default="small_cnn")
     s.add_argument("--init", choices=("random", "imagenet"), default="random")
-    s.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    s.add_argument("--device", choices=("auto", "cuda", "mps", "cpu"), default="auto")
     s.add_argument("--include-supporting", action="store_true")
     s.add_argument("--resume", help="an interrupted run directory to continue (same options)")
     s = add("queue", cmd_queue, task=True)
