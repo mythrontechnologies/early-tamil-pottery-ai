@@ -3,11 +3,16 @@
     text = assemble_signs(signs)                       # sign values + word ends -> diplomatic transcription
     result = map_reading(text, vocabulary=..., index=LexicalIndex.load(lexicon))
 
-Meanings come from two places only: approved entries of the reviewed lexicon (EXPERT-VERIFIED) and the user's own
-temporary vocabulary (PROVISIONAL). A match with a published reading is shown as evidence but supplies no meaning.
-A recogniser's meaning hypothesis fills only a word with neither, and is
-labelled MACHINE-GENERATED. Any other word stays UNRESOLVED. The Tamil and English lines are word-by-word glosses, never composed
-sentences. Reviewer and contributor identities are never carried into a result."""
+Evidence categories are kept strictly separate:
+* APPROVED (``EXPERT-VERIFIED``): backed by an approved entry in the reviewed lexicon.
+* SOURCE_SUPPORTED: a traceable published reading supports the match, but project approval is pending (supplies no
+  verified meaning on its own).
+* USER_SUPPLIED (``PROVISIONAL``): meaning entered by the user for this session only.
+* MACHINE_GENERATED (``MACHINE-GENERATED``): AI hypothesis filling an otherwise unresolved word.
+* UNRESOLVED (``UNRESOLVED``): insufficient evidence.
+
+The Tamil and English lines are word-by-word glosses, never composed sentences. Reviewer and contributor
+identities are never carried into a result."""
 
 from __future__ import annotations
 
@@ -21,6 +26,13 @@ from src.epigraphy.transcription import Token, from_graphemes, parse
 
 MACHINE, USER, PROVISIONAL = "MACHINE-GENERATED", "USER-ENTERED", "PROVISIONAL"
 VERIFIED, UNRESOLVED = "EXPERT-VERIFIED", "UNRESOLVED"
+
+CATEGORY_APPROVED = "APPROVED"
+CATEGORY_SOURCE_SUPPORTED = "SOURCE_SUPPORTED"
+CATEGORY_MACHINE_GENERATED = "MACHINE_GENERATED"
+CATEGORY_USER_SUPPLIED = "USER_SUPPLIED"
+CATEGORY_UNRESOLVED = "UNRESOLVED"
+
 MAX_FORMS = 24
 BANNER = ("Exploratory analysis: temporary and unverified. Not an expert reading or an approved translation, "
           "and nothing here is written to any research record.")
@@ -69,14 +81,19 @@ def _candidates(form: str, vocabulary: list[dict[str, str]], index: LexicalIndex
     for ev in index.lookup(form):
         d = {k: str(v) for k, v in asdict(ev).items() if k != "reviewer"}
         approved = ev.kind == "approved_lexical_entry"
-        out.append({"form": form, "status": VERIFIED if approved else PROVISIONAL,
+        out.append({"form": form,
+                    "status": VERIFIED if approved else PROVISIONAL,
+                    "category": CATEGORY_APPROVED if approved else CATEGORY_SOURCE_SUPPORTED,
                     "basis": "approved lexicon entry" if approved else "published reading (transcribed, unverified)",
                     "meaning_ta": d.get("meaning_ta", ""), "meaning_en": d.get("meaning_en", ""),
                     "source": f"{d['ref']}: {d['source']} {d['locator']}".strip(),
                     "as_printed": "" if approved else printed.get(ev.ref, "")})
     for v in vocabulary:
         if v.get("form", "").strip() == form:
-            out.append({"form": form, "status": PROVISIONAL, "basis": "supplied by the user in this session",
+            out.append({"form": form,
+                        "status": PROVISIONAL,
+                        "category": CATEGORY_USER_SUPPLIED,
+                        "basis": "supplied by the user in this session",
                         "meaning_ta": v.get("meaning_ta", "").strip(), "meaning_en": v.get("meaning_en", "").strip(),
                         "source": v.get("basis", "").strip() or "no source stated", "as_printed": ""})
     return out
@@ -99,6 +116,18 @@ def _choose(cands: list[dict[str, str]]) -> tuple[str, str, str, str]:
     return UNRESOLVED, "", "", "no lexicon entry or user mapping for this form"
 
 
+def _evidence_category(status: str, cands: list[dict[str, str]]) -> str:
+    if status == VERIFIED:
+        return CATEGORY_APPROVED
+    if status == PROVISIONAL:
+        return CATEGORY_USER_SUPPLIED
+    if status == MACHINE:
+        return CATEGORY_MACHINE_GENERATED
+    if any(c.get("category") == CATEGORY_SOURCE_SUPPORTED for c in cands):
+        return CATEGORY_SOURCE_SUPPORTED
+    return CATEGORY_UNRESOLVED
+
+
 def map_reading(text: str, *, vocabulary: list[dict[str, str]] | None = None,
                 index: LexicalIndex | None = None,
                 hypotheses: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
@@ -119,8 +148,17 @@ def map_reading(text: str, *, vocabulary: list[dict[str, str]] | None = None,
         if status == UNRESOLVED and forms and guess and (guess.get("meaning_ta") or guess.get("meaning_en")):
             status, ta, en = MACHINE, guess.get("meaning_ta", ""), guess.get("meaning_en", "")
             why = f"machine-generated hypothesis, unverified: {guess.get('reason') or 'no reason given'}"
-        words.append({"word": word, "forms": forms, "status": status, "meaning_ta": ta, "meaning_en": en,
-                      "why": why, "candidates": cands})
+        category = _evidence_category(status, cands)
+        words.append({
+            "word": word,
+            "forms": forms,
+            "status": status,
+            "evidence_category": category,
+            "meaning_ta": ta,
+            "meaning_en": en,
+            "why": why,
+            "candidates": cands,
+        })
 
     def line(key: str) -> str:
         if not any(w[key] for w in words):
@@ -131,6 +169,7 @@ def map_reading(text: str, *, vocabulary: list[dict[str, str]] | None = None,
     overall = (UNRESOLVED if not resolved else VERIFIED if all(w["status"] == VERIFIED for w in words)
                else MACHINE if any(w["status"] == MACHINE for w in words) else PROVISIONAL)
     whole = [{"source": f"{e.ref}: {e.source} {e.locator}", "status": "transcribed, unverified",
+              "category": CATEGORY_SOURCE_SUPPORTED,
               "as_printed": printed.get(e.ref, "")} for e in index.whole.get(text, [])]
     return {"reading": text, "problems": parsed.problems, "status": overall, "words": words,
             "tamil": line("meaning_ta"), "english": line("meaning_en"),
@@ -168,5 +207,21 @@ def report(mapping: dict[str, Any], *, mode: str, signs: list[dict[str, Any]], *
             "published_whole_reading_matches": mapping["published_whole_reading_matches"], **extra}
 
 
-__all__ = ["BANNER", "MACHINE", "PROVISIONAL", "UNRESOLVED", "USER", "VERIFIED", "assemble_signs", "lookup_signs",
-           "map_reading", "report", "sign_values"]
+__all__ = [
+    "BANNER",
+    "CATEGORY_APPROVED",
+    "CATEGORY_MACHINE_GENERATED",
+    "CATEGORY_SOURCE_SUPPORTED",
+    "CATEGORY_UNRESOLVED",
+    "CATEGORY_USER_SUPPLIED",
+    "MACHINE",
+    "PROVISIONAL",
+    "UNRESOLVED",
+    "USER",
+    "VERIFIED",
+    "assemble_signs",
+    "lookup_signs",
+    "map_reading",
+    "report",
+    "sign_values",
+]

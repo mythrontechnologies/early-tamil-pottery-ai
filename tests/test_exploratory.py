@@ -283,11 +283,15 @@ def test_the_automatic_draft_appears_on_the_page_without_any_typing(monkeypatch:
 
     monkeypatch.setenv(mode.ENV, "1")
     config.set_option("server.address", "127.0.0.1")
-    monkeypatch.setattr(rec, "unavailable_reason", lambda: "")
+    monkeypatch.setattr(rec, "unavailable_reason", lambda *a, **k: "")
     provider = _FakeProvider()
-    monkeypatch.setattr(rec, "configured_provider", lambda: provider)
+    monkeypatch.setattr(rec, "configured_provider", lambda *a, **k: provider)
     before = _research_digest()
     at = _ok(_image_page())
+    assert at.button(key="xp_auto").disabled
+    assert provider.calls == []
+    _ok(at.checkbox(key="xp_confirm").check().run())
+    assert not at.button(key="xp_auto").disabled
     _ok(at.button(key="xp_auto").click().run())
     assert len(provider.calls) == 3                       # find, read in context, read each crop
     assert at.code[0].value.startswith("ko")
@@ -301,6 +305,14 @@ def test_without_a_provider_the_page_says_why(monkeypatch: pytest.MonkeyPatch, t
 
     monkeypatch.setenv(mode.ENV, "1")
     config.set_option("server.address", "127.0.0.1")
+    monkeypatch.delenv(rec.PROVIDER_ENV, raising=False)
+    monkeypatch.delenv(rec.GEMINI_KEY_ENV, raising=False)
+    monkeypatch.delenv(rec.GOOGLE_KEY_ENV, raising=False)
+    at = _ok(_image_page())
+    assert any(rec.GEMINI_KEY_ENV in x.value for x in at.error)
+    assert at.button(key="xp_auto").disabled
+
+    monkeypatch.setenv(rec.PROVIDER_ENV, "anthropic")
     monkeypatch.delenv(rec.KEY_ENV, raising=False)
     for name in (rec.TOKEN_ENV, "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR"):   # no sign-in profile either
         monkeypatch.delenv(name, raising=False)

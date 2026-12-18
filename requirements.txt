@@ -21,7 +21,10 @@ pyyaml>=6.0
 
 # --- Validation (dataset schema — Milestones 1–2) ---
 jsonschema>=4.20
-anthropic>=2.22          # exploratory automatic reading (src/exploratory/recognise.py); needs ANTHROPIC_API_KEY
+pydantic>=2.12.5,<3.0
+google-genai>=3.11,<4.0  # primary exploratory recognition (src/exploratory/providers.py); needs GEMINI_API_KEY
+anthropic>=2.22          # optional exploratory provider (ETPAI_AI_PROVIDER=anthropic); needs ANTHROPIC_API_KEY
+aksharamukha==2.3        # optional explicit Tamil-Brahmi Unicode -> Tamil script conversion; AGPL-3.0 package
 argon2-cffi>=23.1   # reviewer password hashing (src/governance/auth.py); without it every protected write is refused
 
 # --- Imaging / preprocessing (Milestone 3) ---

@@ -115,6 +115,18 @@ def test_text_mode_page_shows_the_standard_layout(apptest) -> None:  # type: ign
         assert part in html, part
 
 
+def test_text_mode_keeps_aksharamukha_output_separate_from_source(apptest) -> None:  # type: ignore[no-untyped-def]
+    at = apptest("views/text_mode.py").run()
+    at.text_area(key="tm_text").set_value("𑀓𑁂")
+    next(b for b in at.button if b.label == "Read").click().run()
+    at.checkbox(key="tm_tb_confirm").check().run()
+    at.button(key="tm_tb_convert").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any(c.value == "𑀓𑁂" for c in at.code)
+    assert any(c.value == "கே" for c in at.code)
+    assert "TamilBrahmi" in " ".join(x.value for x in at.caption)
+
+
 def test_image_mode_page_renders(apptest) -> None:  # type: ignore[no-untyped-def]
     at = apptest("views/image_mode.py").run()
     assert not at.exception, [e.value for e in at.exception]

@@ -5,19 +5,17 @@
     result = recognise(views, provider, image_sha256=...)  # two independent readings, merged
 
 This is not a validated Tamil-Brahmi recogniser; nothing about its accuracy has been measured. Only pixels are
-sent: never a file name, site, record or published reading. The lock for blind review is checked before any byte
-leaves the machine (src.governance.access). Nothing is written to disk.
+sent: never a file name, site, record, reviewer identity or published reading. The lock for blind review is
+checked before any byte leaves the machine (src.governance.access). Nothing is written to disk.
 
 Checks applied to what the model returns:
 
-* every answer must match the requested JSON schema (structured outputs; re-validated here) or there is no result;
+* every answer must match the requested JSON schema and local Pydantic validation or there is no result;
 * pass 1 reads the whole inscription in context; pass 2 reads each cut-out sign WITHOUT that context;
 * passes that disagree become alternatives, and either pass calling a sign unreadable is respected;
 * a box with no stroke pixels in it is unreadable, whatever the model said;
-* images are sent at exactly the size the model reads them (src.exploratory.imaging) and marked so that a model
-  which would resize them refuses instead, so returned pixel boxes map back to the photograph exactly;
-* a refused request (safety classifier) is reported, never re-sent to another model. Anthropic's server-side
-  fallback is OFF unless ``ETPAI_VISION_FALLBACK=default`` is set, and when it runs the serving model is recorded.
+* images are sent as derived copies at recorded resolution (src.exploratory.imaging) without altering originals;
+* a refused request (safety/policy filter) is reported, never re-sent to another provider or model.
 """
 
 from __future__ import annotations
@@ -27,120 +25,299 @@ import copy
 import hashlib
 import io
 import json
-import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal
 
 import jsonschema
 import numpy as np
 from PIL import Image, ImageDraw
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.detection.proposals import ProposalConfig, stroke_map
 from src.governance import access
 
-from . import costs, imaging
+from . import costs, imaging, mapping
+from .providers import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MODEL,
+    DEFAULT_PROVIDER,
+    DEFAULT_TIMEOUT_S,
+    EFFORT,
+    FALLBACK_ENV,
+    GEMINI_BASE_URL_ENV,
+    GEMINI_KEY_ENV,
+    GEMINI_MAX_TOKENS,
+    GEMINI_MODEL_ENV,
+    GEMINI_TIMEOUT_ENV,
+    GOOGLE_KEY_ENV,
+    KEY_ENV,
+    MAX_TOKENS,
+    MODEL_ENV,
+    PROVIDER_ENV,
+    TIMEOUT_ENV,
+    TOKEN_ENV,
+    AnthropicProvider,
+    ErrorCode,
+    GeminiProvider,
+    Provider,
+    RecognitionError,
+    build_provider,
+    configured_model_id,
+    configured_provider,
+    credentials_source,
+    diagnose_provider,
+    provider_display_name,
+    provider_warnings,
+    sdk_version,
+    selected_provider_name,
+    unavailable_reason,
+)
 
-KEY_ENV = "ANTHROPIC_API_KEY"
-TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN"
-MODEL_ENV = "ETPAI_VISION_MODEL"
-TIMEOUT_ENV = "ETPAI_VISION_TIMEOUT"
-FALLBACK_ENV = "ETPAI_VISION_FALLBACK"
-DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_TIMEOUT_S = 600.0
-EFFORT = "high"
-MAX_TOKENS = 64000
-MAX_SIDE = 1568                 # kept for callers; model input size now follows the model's tier (imaging.for_model)
+MAX_SIDE = 1568
 MAX_SIGNS = 80
 MIN_INK = 0.02                  # stroke pixels / box area below this: nothing is written there (heuristic)
 SHEET_COLUMNS, SHEET_CELL = 5, 220
 
-SYSTEM = """You examine photographs of inscribed pottery from early historic South India (Tamil-Brahmi, also
-Ashokan-type Brahmi and non-linguistic graffiti marks). Tamil-Brahmi is NOT modern Tamil script: identify signs by
-Brahmi letter shapes (including the Tamil-specific letters for ḻ, ḷ, ṟ, ṉ and vowel markers), never by resemblance
-to modern Tamil or Latin letters. Report only what is visible in the pixels. If you cannot identify a sign, say it is
-unreadable and leave its value empty: an honest gap is correct, a guess presented as a reading is an error. Do not
-complete a word from memory of a published inscription. Transliterate in ISO 15919 (e.g. ka, kā, ṉ, ḻ)."""
+_PLACEHOLDER_VALUES = frozenset({
+    "?", "??", "???", "unknown", "unreadable", "unclear", "illegible", "none", "null", "n/a", "-", "—",
+})
+
+SYSTEM = """You examine photographs of inscribed pottery from early historic South India (Tamil-Brahmi, as well as
+Ashokan-type Brahmi and non-linguistic potter's / graffiti marks). Follow these visual-evidence rules strictly:
+This may be an ancient inscription. Visual description and script interpretation are separate tasks. Modern Latin
+or Greek letter analogies are not acceptable as final script identification; resemblance is not proof. Do not invent
+phonetic values, word boundaries, words, or meanings. UNKNOWN is valid. A machine hypothesis is not scholarly approval.
+1. Examine only the actual visible strokes in the pixels (incised, scratched, or painted marks).
+2. Distinguish Tamil-Brahmi from other Brahmi traditions and from unrelated marks (cracks, chips, wheel marks,
+   decoration, museum labels). Tamil-Brahmi is NOT modern Tamil script: judge by Brahmi letter geometry (including
+   Tamil-specific letters for ḻ, ḷ, ṟ, ṉ and vowel diacritics), never by resemblance to modern Tamil or Latin letters.
+3. Read the complete inscription in visual context while keeping each sign grounded in its own strokes.
+4. Identify individual candidate signs and return tight pixel bounding boxes.
+5. Preserve the original reading order of the inscription.
+6. Examine uncertain or damaged strokes carefully and record why a sign is uncertain.
+7. Provide alternative readings ONLY when visually defensible from the strokes; do not list arbitrary guesses.
+8. Mark unreadable or missing characters explicitly (certainty='unreadable', value='') and NEVER invent missing
+   characters or fill gaps by conjecture.
+9. Separate visual recognition from linguistic interpretation, and distinguish image evidence from any known or
+   remembered scholarly readings: NEVER complete a word from memory of a published inscription.
+10. Transliterate signs in ISO 15919 (e.g. ka, kā, ki, ṉ, ḻ, ḷ, ṟ)."""
 
 _CONTEXT_TAIL = (
-    "Give signs of one word the same word_index (number words 0, 1, 2 ... in reading order). For each word you may "
-    "offer a meaning in Tamil and English with your reason; leave both empty when you have no real basis or the "
-    "word has unreadable signs. Offer a sentence interpretation only if the words support one, otherwise leave it "
-    "empty.")
+    "Assign signs of one word the same zero-based word_index (0, 1, 2 ...) in reading order. "
+    "For each word you may offer a provisional meaning in Tamil and English with your reason, clearly marked as "
+    "a hypothesis; leave both empty when you have no solid basis or when the word contains unreadable signs. "
+    "Offer a sentence interpretation only if all words are legible enough to support one, otherwise leave it empty.")
 
 #: Context-pass prompt variants. Same schema, so their outputs are comparable sign by sign. ``{w}``/``{h}`` = size.
 PROMPTS: dict[str, str] = {
     "contextual": (
         "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
-        "List every sign in reading order with a tight box in pixels of these images, your reading, other possible "
-        "readings, certainty and the visible strokes that support it. " + _CONTEXT_TAIL),
+        "{context_hints}List every sign in reading order with a tight box in pixels of these images, your reading, "
+        "visually defensible alternatives, certainty, uncertainty_reason (when uncertain/unreadable), and the visible "
+        "strokes that support it. " + _CONTEXT_TAIL),
     "describe_first": (
         "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
-        "For each mark, first describe its strokes in visual_evidence (number of strokes, their directions, "
+        "{context_hints}For each mark, first describe its strokes in visual_evidence (number of strokes, directions, "
         "junctions, hooks, loops, attached vowel markers) and only then decide the reading that this description "
         "supports. List the marks in reading order with tight pixel boxes. If the description fits several letters "
-        "give them all as alternatives; if it fits none, mark the sign unreadable. " + _CONTEXT_TAIL),
+        "give them as alternatives; if it fits none, mark the sign unreadable. " + _CONTEXT_TAIL),
     "sign_by_sign": (
         "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
-        "Work through the inscription one sign at a time in reading order. For each sign give a tight pixel box and "
-        "judge it from its own strokes, not from what a word would need; neighbouring signs may only help you find "
-        "where one sign ends and the next begins. " + _CONTEXT_TAIL),
+        "{context_hints}Work through the inscription one sign at a time in reading order. For each sign give a tight "
+        "pixel box and judge it from its own strokes, not from what a word would need; neighbouring signs may only "
+        "help you find where one sign ends and the next begins. " + _CONTEXT_TAIL),
     "multi_hypothesis": (
         "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
-        "List every sign in reading order with a tight pixel box. For every sign whose shape is compatible with more "
-        "than one letter (including different vowel markers or consonant variants), put your best reading in value "
-        "and EVERY other compatible letter in alternatives; do not drop an alternative because it makes a less "
-        "familiar word. " + _CONTEXT_TAIL),
+        "{context_hints}List every sign in reading order with a tight pixel box. For every sign whose shape is "
+        "visually compatible with more than one letter (including different vowel markers or consonant variants), put "
+        "your primary candidate in value and EVERY other visually defensible letter in alternatives; do not drop an "
+        "alternative because it makes a less familiar word. " + _CONTEXT_TAIL),
     "uncertainty_first": (
         "Two views of one region, both {w} x {h} pixels: the photograph, then a processed grayscale copy ({view}). "
-        "List every mark in reading order with a tight pixel box. Before reading a mark, decide whether it is "
-        "complete, damaged, partly lost at a break, or possibly not writing at all (scratch, crack, chip, "
+        "{context_hints}List every mark in reading order with a tight pixel box. Before reading a mark, decide whether "
+        "it is complete, damaged, partly lost at a break, or possibly not writing at all (scratch, crack, chip, "
         "decoration); only a complete or clearly identifiable mark gets a value with certainty 'clear'. Damaged "
-        "marks are 'uncertain' with alternatives, and marks you cannot identify are 'unreadable' with an empty "
-        "value. " + _CONTEXT_TAIL),
+        "marks are 'uncertain' with alternatives and uncertainty_reason, and marks you cannot identify are "
+        "'unreadable' with an empty value. " + _CONTEXT_TAIL),
 }
 DEFAULT_PROMPT = "contextual"
 VERIFY_PROMPT = (
     "Each numbered cell (1 to {n}) is one cut-out mark from a potsherd, shown without its neighbours{sheets}. Judge "
-    "each cell only from its own strokes. Return one entry per cell with its index; mark it unreadable if it is "
-    "damage, partial, or not identifiable.")
+    "each cell strictly from its own visible strokes, without guessing from context or memory. Return one entry per "
+    "cell with its index; mark it unreadable (value='') if it is damage, partial, non-linguistic, or not identifiable.")
 LOCATE_PROMPT = (
     "The image is {w} x {h} pixels. Find every area with incised or painted writing on a pottery surface (not museum "
     "labels or printed signs). Give one tight box per line of writing, in pixels of this image, longest first, and "
     "say whether the strokes are lighter or darker than the surface. Return no region if there is no such writing.")
 SCRIPT_PROMPT = (
     "The image is one region of a potsherd. Say which script or mark system its marks belong to, judged from the "
-    "letter shapes only, and describe the shapes that decided it. If the marks are not writing, say 'none'.")
+    "letter shapes only (distinguishing Tamil-Brahmi from other Brahmi traditions and non-linguistic marks), and "
+    "describe the shapes that decided it. If the marks are not writing, say 'none'.")
 
 
-class RecognitionError(RuntimeError):
-    """No result (with the reason). Never replaced by a made-up one."""
+# --------------------------------------------------------------------------- Pydantic structured schemas
 
 
-def _obj(properties: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+class LocateRegionModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    description: str
+
+
+class LocateResponseModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    inscription_present: bool
+    regions: list[LocateRegionModel]
+    strokes: Literal["lighter", "darker", "unclear"]
+
+
+class ReadSignModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    value: str
+    brahmi: str = ""
+    alternatives: list[str] = Field(default_factory=list)
+    certainty: Literal["clear", "uncertain", "unreadable"]
+    visual_evidence: str = ""
+    uncertainty_reason: str = ""
+    word_index: int = Field(ge=0)
+
+
+class ReadWordModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    word_index: int = Field(ge=0)
+    meaning_ta: str = ""
+    meaning_en: str = ""
+    reason: str = ""
+
+
+class ReadResponseModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    script: Literal["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]
+    reading_direction: str
+    signs: list[ReadSignModel]
+    words: list[ReadWordModel]
+    sentence_ta: str = ""
+    sentence_en: str = ""
+    limitations: str = ""
+
+
+class VerifySignModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    index: int = Field(ge=1)
+    value: str
+    brahmi: str = ""
+    alternatives: list[str] = Field(default_factory=list)
+    certainty: Literal["clear", "uncertain", "unreadable"]
+    visual_evidence: str = ""
+    uncertainty_reason: str = ""
+
+
+class VerifyResponseModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    signs: list[VerifySignModel]
+
+
+class ScriptResponseModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    script: Literal["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]
+    evidence: str
+
+
+class RecognisedSignOutput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    index: int = Field(ge=1)
+    sequence_index: int = Field(ge=1)
+    box_in_region: dict[str, float]
+    word_index: int = Field(ge=0)
+    value: str
+    status: Literal["clear", "uncertain", "unreadable"]
+    brahmi: str
+    candidates: list[str]
+    alternatives: list[str]
+    uncertainty_reason: str
+    provider: str
+    model: str
+    crop_ref: str
+    crop_sha256: str
+    crop_png_base64: str
+
+
+class RecognitionResultOutput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    status: str
+    provider: str
+    model: str
+    model_requested: str
+    script: Literal["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]
+    reading_direction: str
+    provisional_sequence: str
+    signs: list[RecognisedSignOutput]
+    unreadable_positions: list[int]
+    word_boundaries: list[dict[str, int]]
+    provenance: dict[str, Any]
+
+
+def _obj(properties: dict[str, Any], *, required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties) if required is None else required,
+        "additionalProperties": False,
+    }
 
 
 _STR, _INT = {"type": "string"}, {"type": "integer"}
 _CERT = {"type": "string", "enum": ["clear", "uncertain", "unreadable"]}
 _BOX = {"x0": _INT, "y0": _INT, "x1": _INT, "y1": _INT}
-_SIGN = {"value": _STR, "brahmi": _STR, "alternatives": {"type": "array", "items": _STR}, "certainty": _CERT,
-         "visual_evidence": _STR}
+_SIGN = {
+    "value": _STR,
+    "brahmi": _STR,
+    "alternatives": {"type": "array", "items": _STR},
+    "certainty": _CERT,
+    "visual_evidence": _STR,
+    "uncertainty_reason": _STR,
+}
+_SIGN_REQUIRED = ["value", "brahmi", "alternatives", "certainty", "visual_evidence"]
 _SCRIPTS = ["tamil_brahmi", "brahmi", "graffiti_marks", "other", "none"]
 
 LOCATE_SCHEMA = _obj({
     "inscription_present": {"type": "boolean"},
     "regions": {"type": "array", "items": _obj({**_BOX, "description": _STR})},
-    "strokes": {"type": "string", "enum": ["lighter", "darker", "unclear"]}})
+    "strokes": {"type": "string", "enum": ["lighter", "darker", "unclear"]},
+})
 READ_SCHEMA = _obj({
     "script": {"type": "string", "enum": _SCRIPTS},
     "reading_direction": _STR,
-    "signs": {"type": "array", "items": _obj({**_BOX, **_SIGN, "word_index": _INT})},
+    "signs": {"type": "array", "items": _obj(
+        {**_BOX, **_SIGN, "word_index": _INT},
+        required=[*_BOX, *_SIGN_REQUIRED, "word_index"],
+    )},
     "words": {"type": "array", "items": _obj({"word_index": _INT, "meaning_ta": _STR, "meaning_en": _STR,
                                               "reason": _STR})},
-    "sentence_ta": _STR, "sentence_en": _STR, "limitations": _STR})
-VERIFY_SCHEMA = _obj({"signs": {"type": "array", "items": _obj({"index": _INT, **_SIGN})}})
+    "sentence_ta": _STR,
+    "sentence_en": _STR,
+    "limitations": _STR,
+})
+VERIFY_SCHEMA = _obj({"signs": {"type": "array", "items": _obj(
+    {"index": _INT, **_SIGN},
+    required=["index", *_SIGN_REQUIRED],
+)}})
 SCRIPT_SCHEMA = _obj({"script": {"type": "string", "enum": _SCRIPTS}, "evidence": _STR})
+
+_PYDANTIC_BY_PURPOSE: dict[str, type[BaseModel]] = {
+    "locate": LocateResponseModel,
+    "script": ScriptResponseModel,
+    "read_in_context": ReadResponseModel,
+    "read_crops_alone": VerifyResponseModel,
+}
 
 
 def _digest(*parts: str) -> str:
@@ -150,141 +327,6 @@ def _digest(*parts: str) -> str:
 #: Identifies the exact instructions and output contract; recorded with every result.
 PROMPT_VERSION = _digest(SYSTEM, json.dumps(PROMPTS, sort_keys=True), VERIFY_PROMPT, LOCATE_PROMPT, SCRIPT_PROMPT,
                          json.dumps([LOCATE_SCHEMA, READ_SCHEMA, VERIFY_SCHEMA, SCRIPT_SCHEMA], sort_keys=True))
-
-
-class Provider(Protocol):
-    name: str
-    model: str
-
-    def complete(self, system: str, prompt: str, images: list[bytes], schema: dict[str, Any]) -> dict[str, Any]:
-        """``{"data": <object matching schema>, "model": <served model>, "usage": {...}}`` (+ optional "request")."""
-        ...
-
-
-def credentials_source() -> tuple[str | None, str]:
-    """(which kind of Anthropic credential the SDK would use, or None; a reason when None). Never reads a value
-    into the result: only the kind ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "profile", "federation")."""
-    if os.environ.get(KEY_ENV):
-        return KEY_ENV, ""
-    if os.environ.get(TOKEN_ENV):
-        return TOKEN_ENV, ""
-    try:
-        from anthropic.lib.credentials import default_credentials
-    except ImportError:
-        return None, ""
-    try:
-        found = default_credentials()
-    except Exception as exc:  # noqa: BLE001 - a broken configuration is reported, never raised into the page
-        # The SDK's own explanation names files and profile names only, never a credential value.
-        return None, f"the Anthropic sign-in configuration cannot be used: {str(exc)[:300]}"
-    if found is None:
-        return None, ""
-    kind = type(getattr(found, "provider", found)).__name__.lower()
-    return ("federation" if "workload" in kind else "profile"), ""
-
-
-def unavailable_reason() -> str:
-    """Why automatic recognition cannot run; empty when it can."""
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        return "the 'anthropic' package is not installed (pip install anthropic)"
-    source, problem = credentials_source()
-    if source is None:
-        return problem or (f"no Anthropic credentials: the environment variable {KEY_ENV} is not set in the shell "
-                           "that started the application, and no 'ant auth login' sign-in was found")
-    return ""
-
-
-def _usage(u: Any) -> dict[str, int]:
-    out = {"input_tokens": int(u.input_tokens), "output_tokens": int(u.output_tokens)}
-    for k in ("cache_creation_input_tokens", "cache_read_input_tokens"):
-        v = getattr(u, k, None)
-        if v:
-            out[k] = int(v)
-    return out
-
-
-class AnthropicProvider:
-    name = "anthropic"
-
-    def __init__(self, model: str | None = None, *, timeout: float | None = None) -> None:
-        self.model = model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
-        self.timeout = timeout or float(os.environ.get(TIMEOUT_ENV) or DEFAULT_TIMEOUT_S)
-        self.fallback = os.environ.get(FALLBACK_ENV, "").strip().lower() == "default"
-
-    def complete(self, system: str, prompt: str, images: list[bytes], schema: dict[str, Any]) -> dict[str, Any]:
-        import anthropic
-
-        content: list[dict[str, Any]] = []
-        for n, b in enumerate(images, 1):
-            if len(images) > 1:
-                content.append({"type": "text", "text": f"Image {n}:"})
-            content.append({"type": "image",
-                            "source": {"type": "base64", "media_type": "image/jpeg" if b[:2] == b"\xff\xd8"
-                                       else "image/png", "data": base64.standard_b64encode(b).decode("ascii")},
-                            "transformations": {"oversized_image": "error"}})
-        content.append({"type": "text", "text": prompt})
-        messages: Any = [{"role": "user", "content": content}]
-        extra: dict[str, Any] = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} \
-            if self.fallback else {}
-        output_config: Any = {"effort": EFFORT, "format": {"type": "json_schema", "schema": schema}}
-        started = time.monotonic()
-        try:
-            client = anthropic.Anthropic(timeout=self.timeout, max_retries=2)
-            with client.beta.messages.stream(
-                    model=self.model, max_tokens=MAX_TOKENS, system=system, messages=messages,
-                    output_config=output_config,
-                    **extra) as stream:
-                msg = stream.get_final_message()
-        except anthropic.AuthenticationError as exc:
-            raise RecognitionError("the API rejected the credentials (HTTP 401): set a valid key in the shell that "
-                                   "starts the application, or sign in again, then restart it. Not retried") from exc
-        except anthropic.PermissionDeniedError as exc:
-            raise RecognitionError(f"the credentials may not use this model or feature (HTTP 403): {exc.message}") \
-                from exc
-        except anthropic.NotFoundError as exc:
-            raise RecognitionError(f"model {self.model!r} was not found for these credentials (HTTP 404)") from exc
-        except anthropic.RateLimitError as exc:
-            raise RecognitionError("rate limited (HTTP 429) after the SDK's retries; try again later") from exc
-        except anthropic.BadRequestError as exc:
-            if "credit balance" in str(exc.message).lower():
-                raise RecognitionError("the API account has insufficient credit (HTTP 400); add credit in the Claude "
-                                       "Console. Not retried") from exc
-            raise RecognitionError(f"the API refused the request (HTTP 400): {exc.message}") from exc
-        except anthropic.APIStatusError as exc:
-            raise RecognitionError(f"the API returned an error (HTTP {exc.status_code}): {exc.message}") from exc
-        except anthropic.APITimeoutError as exc:
-            raise RecognitionError(f"no answer within {self.timeout:.0f} s (after retries); try again or set "
-                                   f"{TIMEOUT_ENV}") from exc
-        except anthropic.APIConnectionError as exc:
-            raise RecognitionError("the API could not be reached; check the network") from exc
-        fallback_used = any(getattr(b, "type", "") == "fallback" for b in msg.content) or any(
-            getattr(i, "type", "") == "fallback_message" for i in (getattr(msg.usage, "iterations", None) or []))
-        request = {"request_id": getattr(msg, "_request_id", None), "stop_reason": msg.stop_reason,
-                   "model_requested": self.model, "model_served": msg.model, "fallback_used": fallback_used,
-                   "elapsed_s": round(time.monotonic() - started, 2), "images": len(images),
-                   "image_bytes": sum(len(b) for b in images), "effort": EFFORT, "max_tokens": MAX_TOKENS}
-        if msg.stop_reason == "refusal":
-            details = getattr(msg, "stop_details", None)
-            category = getattr(details, "category", None) if details else None
-            raise RecognitionError("the model declined to answer (safety classifier"
-                                   + (f", category {category}" if category else "")
-                                   + "). The request is not re-sent to another model")
-        if msg.stop_reason == "max_tokens":
-            raise RecognitionError(f"the answer was cut off at the {MAX_TOKENS}-token limit; select a smaller region")
-        if msg.stop_reason != "end_turn":
-            raise RecognitionError(f"the model did not finish its answer (stop reason: {msg.stop_reason})")
-        text = "".join(b.text for b in msg.content if b.type == "text")
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RecognitionError("the model's answer was not the requested structure") from exc
-        return {"data": data, "model": msg.model, "usage": _usage(msg.usage), "request": request}
-
-
-def configured_provider() -> Provider | None:
-    return None if unavailable_reason() else AnthropicProvider()
 
 
 def _relaxed(schema: Any) -> Any:
@@ -299,19 +341,51 @@ def _relaxed(schema: Any) -> Any:
 
 def _call(provider: Provider, system: str, prompt: str, images: list[imaging.ModelImage],
           schema: dict[str, Any], purpose: str) -> dict[str, Any]:
-    """One provider call; the answer is validated against the schema, and provenance is attached."""
+    """One provider call; the answer is validated against JSON Schema and Pydantic, and provenance is attached."""
     out = provider.complete(system, prompt, [i.png for i in images], schema)
+    raw_data = out.get("data")
     try:
-        jsonschema.validate(out.get("data"), _relaxed(schema))
+        jsonschema.validate(raw_data, _relaxed(schema))
     except jsonschema.ValidationError as exc:
         where = "/".join(str(p) for p in exc.absolute_path) or "(top level)"
-        raise RecognitionError(f"the model's answer did not match the requested structure at {where}") from exc
+        raise RecognitionError(
+            f"the model's answer did not match the requested structure at {where}",
+            code=ErrorCode.MALFORMED_MODEL_RESPONSE,
+            provider=provider.name,
+        ) from exc
+    model_cls = _PYDANTIC_BY_PURPOSE.get(purpose)
+    if model_cls is not None:
+        try:
+            model_cls.model_validate(raw_data)
+        except ValidationError as exc:
+            raise RecognitionError(
+                f"the model's answer failed schema validation: {exc.errors()[0].get('msg', 'invalid fields')}",
+                code=ErrorCode.MALFORMED_MODEL_RESPONSE,
+                provider=provider.name,
+            ) from exc
     model = out.get("model") or provider.model
-    record = {"purpose": purpose, "provider": provider.name, "model_requested": provider.model, "model": model,
-              "usage": out.get("usage") or {}, "usd_estimate": costs.usage_cost(model, out.get("usage") or {}),
-              "images_sent": [i.record() for i in images], "prompt_sha12": _digest(system, prompt),
-              **{k: v for k, v in (out.get("request") or {}).items() if k not in ("images",)}}
-    return {"data": out["data"], "model": model, "usage": out.get("usage") or {}, "record": record}
+    usage = out.get("usage") or {}
+    req = out.get("request") or {}
+    cost_usd = costs.usage_cost(
+        model,
+        usage,
+        provider=provider.name,
+        usage_tier=req.get("service_tier"),
+    )
+    record = {
+        "purpose": purpose,
+        "provider": provider.name,
+        "model_requested": provider.model,
+        "model": model,
+        "model_served": req.get("model_served") or model,
+        "service_tier": req.get("service_tier"),
+        "usage": usage,
+        "usd_estimate": cost_usd,
+        "images_sent": [i.record() for i in images],
+        "prompt_sha12": _digest(system, prompt),
+        **{k: v for k, v in req.items() if k not in ("images",)},
+    }
+    return {"data": raw_data, "model": model, "usage": usage, "record": record}
 
 
 # --------------------------------------------------------------------------- images
@@ -330,9 +404,15 @@ def _png(image: Image.Image) -> bytes:
 
 
 def _box(raw: dict[str, Any], width: int, height: int) -> dict[str, float] | None:
-    """Model pixel corners -> a normalised box inside the image, or None when it is empty."""
-    x0, x1 = sorted((raw["x0"], raw["x1"]))
-    y0, y1 = sorted((raw["y0"], raw["y1"]))
+    """Model pixel corners -> a normalised box inside the image, or None when empty / outside."""
+    try:
+        rx0, ry0, rx1, ry1 = int(raw["x0"]), int(raw["y0"]), int(raw["x1"]), int(raw["y1"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    x0, x1 = sorted((rx0, rx1))
+    y0, y1 = sorted((ry0, ry1))
+    if x1 <= 0 or y1 <= 0 or x0 >= width or y0 >= height:
+        return None
     x0, x1 = max(0, x0), min(width, x1)
     y0, y1 = max(0, y0), min(height, y1)
     if x1 - x0 < 2 or y1 - y0 < 2:
@@ -418,7 +498,8 @@ def identify_script(region: Image.Image, provider: Provider, *, image_sha256: st
     access.require_machine_output(image_sha256)
     img = imaging.for_model(region, provider.model, min_long_edge=imaging.MIN_LONG_EDGE)
     out = _call(provider, SYSTEM, SCRIPT_PROMPT, [img], SCRIPT_SCHEMA, "script")
-    return {**out["data"], "model": out["model"], "calls": [out["record"]], "prompt_version": PROMPT_VERSION}
+    return {**out["data"], "model": out["model"], "provider": provider.name, "calls": [out["record"]],
+            "prompt_version": PROMPT_VERSION}
 
 
 @dataclass
@@ -429,19 +510,30 @@ class Views:
     enhanced_chain: list[dict[str, Any]] = field(default_factory=list)
     region_in_source: dict[str, float] | None = None    # the region's box in the photograph, when not rotated/warped
     opencv_signs: list[dict[str, float]] = field(default_factory=list)  # OpenCV sign proposals, region-normalised
+    reading_direction: str | None = None               # optional user-established reading direction hint
+
+
+def _clean_token(raw: str) -> str:
+    cleaned = "".join(c for c in raw if not c.isspace() and c not in "[]/?")
+    if not cleaned or cleaned.lower() in _PLACEHOLDER_VALUES or len(cleaned) > 32:
+        return ""
+    if any(ord(c) < 32 for c in cleaned):
+        return ""
+    return cleaned
 
 
 def _values(sign: dict[str, Any]) -> list[str]:
-    out = [sign["value"], *sign["alternatives"]] if sign["certainty"] != "unreadable" else list(sign["alternatives"])
-    clean = ["".join(c for c in v if not c.isspace() and c not in "[]/?") for v in out]
+    out = [sign["value"], *sign.get("alternatives", [])] if sign.get("certainty") != "unreadable" else list(
+        sign.get("alternatives", []))
+    clean = [_clean_token(v) for v in out]
     return list(dict.fromkeys(v for v in clean if v))
 
 
 def _primary(sign: dict[str, Any] | None) -> str:
     """The sign's own reading after cleaning; empty when unreadable or nothing usable remains (e.g. '?')."""
-    if not sign or sign["certainty"] == "unreadable":
+    if not sign or sign.get("certainty") == "unreadable":
         return ""
-    return "".join(c for c in sign["value"] if not c.isspace() and c not in "[]/?")
+    return _clean_token(str(sign.get("value", "")))
 
 
 def _merge(first: dict[str, Any], second: dict[str, Any] | None, ink: float) -> tuple[str, str, list[str]]:
@@ -454,6 +546,36 @@ def _merge(first: dict[str, Any], second: dict[str, Any] | None, ink: float) -> 
     if pa == pb:
         return pa, "clear" if first["certainty"] == second["certainty"] == "clear" else "uncertain", candidates
     return f"{pa}/{pb}", "uncertain", candidates
+
+
+def _uncertainty_reason(
+    first: dict[str, Any],
+    second: dict[str, Any] | None,
+    ink: float,
+    status: str,
+) -> str:
+    if status == "clear":
+        return ""
+    reasons: list[str] = []
+    if ink < MIN_INK:
+        reasons.append(f"stroke pixel fraction {ink:.3f} below minimum {MIN_INK}")
+    if second is None:
+        reasons.append("no answer from isolated crop pass")
+    else:
+        pa, pb = _primary(first), _primary(second)
+        if not pa:
+            reasons.append(first.get("uncertainty_reason") or "context pass marked unreadable")
+        if not pb:
+            reasons.append(second.get("uncertainty_reason") or "isolated crop pass marked unreadable")
+        if pa and pb and pa != pb:
+            reasons.append(f"context pass ({pa}) and crop-alone pass ({pb}) disagreed")
+        elif pa and pb and (first.get("certainty") != "clear" or second.get("certainty") != "clear"):
+            for r in (first.get("uncertainty_reason"), second.get("uncertainty_reason")):
+                if r:
+                    reasons.append(r)
+            if not reasons:
+                reasons.append("model reported visual uncertainty")
+    return "; ".join(dict.fromkeys(r for r in reasons if r)) or "visual uncertainty"
 
 
 def _verify_answers(data: dict[str, Any], n: int) -> tuple[dict[int, dict[str, Any]], list[str]]:
@@ -474,6 +596,22 @@ def _verify_answers(data: dict[str, Any], n: int) -> tuple[dict[int, dict[str, A
     return out, problems
 
 
+def _context_hints(views: Views, width: int, height: int) -> str:
+    hints: list[str] = []
+    if views.reading_direction:
+        hints.append(f"Established reading direction: {views.reading_direction.replace('_', ' ')}.")
+    if views.opencv_signs:
+        boxes_px = [
+            f"[{round(b['x'] * width)},{round(b['y'] * height)},{round((b['x'] + b['width']) * width)},{round((b['y'] + b['height']) * height)}]"
+            for b in views.opencv_signs[:MAX_SIGNS]
+        ]
+        hints.append(
+            "Heuristic OpenCV stroke-region proposals [x0,y0,x1,y1] in pixels (unverified hints only; "
+            "inspect the pixels directly and adjust or ignore wrong boxes): " + ", ".join(boxes_px) + "."
+        )
+    return (" ".join(hints) + " ") if hints else ""
+
+
 def recognise(views: Views, provider: Provider, *, image_sha256: str, prompt: str = DEFAULT_PROMPT) -> dict[str, Any]:
     """Signs in reading order with alternatives, uncertainty, boxes (relative to the region and, when known, the
     photograph) and provenance."""
@@ -486,7 +624,12 @@ def recognise(views: Views, provider: Provider, *, image_sha256: str, prompt: st
     original_img = Image.open(io.BytesIO(original.png)).convert("RGB")
     enhanced_img = Image.fromarray(views.enhanced).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
     enhanced = imaging.for_model(enhanced_img, provider.model)
-    text = PROMPTS[prompt].format(w=w, h=h, view=views.enhanced_name.replace("_", " "))
+    text = PROMPTS[prompt].format(
+        w=w,
+        h=h,
+        view=views.enhanced_name.replace("_", " "),
+        context_hints=_context_hints(views, w, h),
+    )
     first = _call(provider, SYSTEM, text, [original, enhanced], READ_SCHEMA, "read_in_context")
     data = first["data"]
     found = [(s, b) for s in data["signs"][:MAX_SIGNS] if (b := _box(s, w, h))]
@@ -511,12 +654,27 @@ def recognise(views: Views, provider: Provider, *, image_sha256: str, prompt: st
     for i, ((s, box), crop) in enumerate(zip(found, crops, strict=True), 1):
         ink = ink_fraction(gray, box)
         value, status, candidates = _merge(s, second.get(i), ink)
+        reason = _uncertainty_reason(s, second.get(i), ink, status)
         png = _png(crop)
+        crop_sha = hashlib.sha256(png).hexdigest()
         best = max((_iou(box, o) for o in views.opencv_signs), default=None)
+        primary_part = value.split("/")[0] if value else ""
+        alternatives = [c for c in candidates if c != primary_part]
         signs.append({
-            "index": i, "box_in_region": box, "word_index": s["word_index"], "value": value, "status": status,
-            "brahmi": s["brahmi"] if status != "unreadable" else "", "candidates": candidates,
-            "reading_in_context": s["value"], "certainty_in_context": s["certainty"],
+            "index": i,
+            "sequence_index": i,
+            "box_in_region": box,
+            "word_index": s["word_index"],
+            "value": value,
+            "status": status,
+            "uncertainty_reason": reason,
+            "brahmi": s["brahmi"] if status != "unreadable" else "",
+            "candidates": candidates,
+            "alternatives": alternatives,
+            "provider": provider.name,
+            "model": first["model"],
+            "reading_in_context": s["value"],
+            "certainty_in_context": s["certainty"],
             "reading_of_crop_alone": second.get(i, {}).get("value", ""),
             "certainty_of_crop_alone": second.get(i, {}).get("certainty", "no answer"),
             "visual_evidence": s["visual_evidence"],
@@ -525,22 +683,66 @@ def recognise(views: Views, provider: Provider, *, image_sha256: str, prompt: st
             "box_in_source": imaging.region_to_source(box, views.region_in_source) if views.region_in_source
             else None,
             "opencv_box_agreement_iou": round(best, 3) if best is not None else None,
-            "crop_sha256": hashlib.sha256(png).hexdigest(),
-            "crop_png_base64": base64.standard_b64encode(png).decode("ascii")})
-    return {
-        "status": "MACHINE-GENERATED / PROVISIONAL / UNVERIFIED", "provider": provider.name,
-        "model": first["model"], "model_requested": provider.model, "prompt_variant": prompt,
-        "prompt_version": PROMPT_VERSION, "script": data["script"], "reading_direction": data["reading_direction"],
-        "signs": signs, "words": data["words"], "sentence_ta": data["sentence_ta"],
-        "sentence_en": data["sentence_en"], "limitations": data["limitations"], "problems": problems,
+            "crop_ref": f"crop_{i:03d}:{crop_sha[:12]}",
+            "crop_sha256": crop_sha,
+            "crop_png_base64": base64.standard_b64encode(png).decode("ascii"),
+        })
+
+    provisional_sequence = mapping.assemble_signs([
+        {"value": s["value"], "word_end": end}
+        for s, end in zip(signs, word_ends(signs), strict=True)
+    ]) if signs else ""
+    unreadable_positions = [s["index"] for s in signs if s["status"] == "unreadable"]
+    word_boundaries = [
+        {"after_sign_index": s["index"], "word_index": s["word_index"]}
+        for s, end in zip(signs, word_ends(signs), strict=True)
+        if end
+    ]
+    provenance = {
+        "provider": provider.name,
+        "model_requested": provider.model,
+        "model_served": first["model"],
+        "prompt_variant": prompt,
+        "prompt_version": PROMPT_VERSION,
+        "reading_direction_hint": views.reading_direction,
+    }
+    cost_summary = costs.total(calls)
+    result = {
+        "status": "MACHINE-GENERATED / PROVISIONAL / UNVERIFIED",
+        "provider": provider.name,
+        "model": first["model"],
+        "model_requested": provider.model,
+        "prompt_variant": prompt,
+        "prompt_version": PROMPT_VERSION,
+        "provenance": provenance,
+        "script": data["script"],
+        "reading_direction": data["reading_direction"],
+        "provisional_sequence": provisional_sequence,
+        "signs": signs,
+        "unreadable_positions": unreadable_positions,
+        "word_boundaries": word_boundaries,
+        "words": data["words"],
+        "sentence_ta": data["sentence_ta"],
+        "sentence_en": data["sentence_en"],
+        "limitations": data["limitations"],
+        "problems": problems,
         "uncertainty": uncertainty_summary(signs),
-        "views": {"original": original.record(), "enhanced": {**enhanced.record(), "name": views.enhanced_name,
-                                                               "chain": views.enhanced_chain}},
-        "views_sha256": {"original": hashlib.sha256(original.png).hexdigest(),
-                         "enhanced": hashlib.sha256(enhanced.png).hexdigest()},
-        "usage": [c["usage"] for c in calls], "calls": calls, "cost": costs.total(calls),
+        "views": {
+            "original": original.record(),
+            "enhanced": {**enhanced.record(), "name": views.enhanced_name, "chain": views.enhanced_chain},
+        },
+        "views_sha256": {
+            "original": hashlib.sha256(original.png).hexdigest(),
+            "enhanced": hashlib.sha256(enhanced.png).hexdigest(),
+        },
+        "usage": [c["usage"] for c in calls],
+        "calls": calls,
+        "cost": cost_summary,
         "elapsed_s": round(time.monotonic() - started, 2),
-        "model_answers": [first["data"], *([check["data"]] if found else [])]}
+        "model_answers": [first["data"], *([check["data"]] if found else [])],
+    }
+    RecognitionResultOutput.model_validate(result)
+    return result
 
 
 def uncertainty_summary(signs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -562,10 +764,7 @@ def uncertainty_summary(signs: list[dict[str, Any]]) -> dict[str, Any]:
 
 def compare_prompts(views: Views, provider: Provider, *, image_sha256: str,
                     variants: list[str] | None = None) -> dict[str, Any]:
-    """Run several context-pass prompt variants on the same region and compare them WITHOUT ground truth:
-    how many signs each finds, how many it leaves unreadable, how often the crop-alone pass agrees with it, and how
-    the variants agree with each other. None of these is accuracy; the most complete-looking reading is not
-    preferred."""
+    """Run several context-pass prompt variants on the same region and compare them WITHOUT ground truth."""
     variants = variants or list(PROMPTS)
     runs = {v: recognise(copy.copy(views), provider, image_sha256=image_sha256, prompt=v) for v in variants}
     table = {}
@@ -601,24 +800,62 @@ def word_ends(signs: list[dict[str, Any]]) -> list[bool]:
 
 
 __all__ = [
+    "DEFAULT_GEMINI_MODEL",
     "DEFAULT_MODEL",
     "DEFAULT_PROMPT",
+    "DEFAULT_PROVIDER",
+    "DEFAULT_TIMEOUT_S",
+    "EFFORT",
+    "FALLBACK_ENV",
+    "GEMINI_BASE_URL_ENV",
+    "GEMINI_KEY_ENV",
+    "GEMINI_MAX_TOKENS",
+    "GEMINI_MODEL_ENV",
+    "GEMINI_TIMEOUT_ENV",
+    "GOOGLE_KEY_ENV",
     "KEY_ENV",
+    "LOCATE_PROMPT",
+    "LOCATE_SCHEMA",
+    "MAX_TOKENS",
     "MIN_INK",
+    "MODEL_ENV",
     "PROMPTS",
     "PROMPT_VERSION",
+    "PROVIDER_ENV",
+    "READ_SCHEMA",
+    "SCRIPT_PROMPT",
+    "SCRIPT_SCHEMA",
+    "TIMEOUT_ENV",
+    "TOKEN_ENV",
+    "VERIFY_PROMPT",
+    "VERIFY_SCHEMA",
     "AnthropicProvider",
+    "ErrorCode",
+    "GeminiProvider",
+    "LocateResponseModel",
     "Provider",
+    "ReadResponseModel",
+    "RecognisedSignOutput",
     "RecognitionError",
+    "RecognitionResultOutput",
+    "ScriptResponseModel",
+    "VerifyResponseModel",
     "Views",
+    "build_provider",
     "compare_prompts",
+    "configured_model_id",
     "configured_provider",
     "credentials_source",
+    "diagnose_provider",
     "fit",
     "identify_script",
     "ink_fraction",
     "locate",
+    "provider_display_name",
+    "provider_warnings",
     "recognise",
+    "sdk_version",
+    "selected_provider_name",
     "sheets",
     "signs_per_sheet",
     "unavailable_reason",

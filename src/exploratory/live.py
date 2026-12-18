@@ -4,16 +4,10 @@
                                            [--locate] [--dry-run] [--yes] [--out outputs/live_recognition]
 
 Writes ONLY under ``outputs/`` (git-ignored), never under ``data/``; reads the photograph without changing it.
-Nothing is added to a research record. Every billable request needs ``--yes`` after the printed cost estimate;
-``--dry-run`` does everything except the API calls (image preparation, regions, processed views, sign proposals,
-estimate). The blind-review lock is loaded exactly as the application loads it, and the run refuses (fails
-closed) when it cannot be read or the photograph is locked.
-
-Bundle (``<out>/<image id or sha12>/<UTC time>/``): ``run.json`` (hash, record id, settings, model, prompt version,
-request metadata, usage, cost, timings), ``regions.json`` + overlay, ``region.png`` (selected crop), ``views/``
-(processed variants + parameters), ``sign_proposals.json`` + overlay, ``raw_responses.json`` (the model's
-structured answers verbatim), ``result.json`` (structured recognition, crops as files), ``crops/``,
-``model_boxes.png``, ``uncertainty_report.md``.
+Nothing is added to a research record. Every external API request needs ``--yes`` after the printed disclosure
+and estimate; ``--dry-run`` does everything except the API calls (image preparation, regions, processed views,
+sign proposals, estimate). The blind-review lock is loaded exactly as the application loads it, and the run
+refuses (fails closed) when it cannot be read or the photograph is locked.
 """
 
 from __future__ import annotations
@@ -84,9 +78,17 @@ def _parse_box(text: str) -> dict[str, float]:
     return {"x": x, "y": y, "width": w, "height": h}
 
 
-def prepare(photo: Path, *, region: str = "auto", model: str = rec.DEFAULT_MODEL) -> dict[str, Any]:
+def prepare(
+    photo: Path,
+    *,
+    region: str = "auto",
+    model: str | None = None,
+    provider_name: str | None = None,
+) -> dict[str, Any]:
     """Everything up to (not including) the API calls. Returns the in-memory state for :func:`run`."""
     _declare_lock()
+    prov_name = (provider_name or rec.selected_provider_name()).lower()
+    resolved_model = model or rec.configured_model_id(prov_name) or rec.DEFAULT_GEMINI_MODEL
     blob = photo.read_bytes()
     img = wb.ingest(blob)
     access.require_machine_output(img.sha256)            # raises Withheld for a locked photograph
@@ -112,40 +114,87 @@ def prepare(photo: Path, *, region: str = "auto", model: str = rec.DEFAULT_MODEL
     k = min(1.0, WORK_SIDE / max(gray.shape))
     work = cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else gray
     signs = seg.refine_signs(work, polarity="dark" if polarity == "dark" else "light", image_sha256=img.sha256)
-    sent = imaging.for_model(original, model, min_long_edge=imaging.MIN_LONG_EDGE)
+    sent = imaging.for_model(original, resolved_model, min_long_edge=imaging.MIN_LONG_EDGE)
     n_cells = max(1, len(signs["boxes"]))
-    per_sheet = rec.signs_per_sheet(model)
+    per_sheet = rec.signs_per_sheet(resolved_model)
     sheet_rows = min(n_cells, per_sheet) // rec.SHEET_COLUMNS + 1
-    estimate = [costs.estimate_call(model, [(sent.width, sent.height)] * 2,
-                                    len(rec.SYSTEM) + len(rec.PROMPTS[rec.DEFAULT_PROMPT]), rec.MAX_TOKENS),
-                costs.estimate_call(model, [(rec.SHEET_COLUMNS * rec.SHEET_CELL, sheet_rows * rec.SHEET_CELL)]
-                                    * (1 + (n_cells - 1) // per_sheet),
-                                    len(rec.SYSTEM) + len(rec.VERIFY_PROMPT), rec.MAX_TOKENS)]
-    return {"photo": photo, "img": img, "record": record, "full_gray_shape": list(full_gray.shape),
-            "candidates": cand, "box": box, "region_origin": origin, "original": original, "gray": gray,
-            "polarity": {"used": polarity, "region": region_pol, "photo": photo_pol}, "views": views,
-            "best_view": best, "signs": signs, "work_shape": list(work.shape), "model": model, "sent": sent,
-            "estimate": estimate}
+    max_tok = rec.GEMINI_MAX_TOKENS if prov_name == "gemini" else rec.MAX_TOKENS
+    estimate = [
+        costs.estimate_call(
+            resolved_model,
+            [(sent.width, sent.height)] * 2,
+            len(rec.SYSTEM) + len(rec.PROMPTS[rec.DEFAULT_PROMPT]),
+            max_tok,
+            provider=prov_name,
+        ),
+        costs.estimate_call(
+            resolved_model,
+            [(rec.SHEET_COLUMNS * rec.SHEET_CELL, sheet_rows * rec.SHEET_CELL)] * (1 + (n_cells - 1) // per_sheet),
+            len(rec.SYSTEM) + len(rec.VERIFY_PROMPT),
+            max_tok,
+            provider=prov_name,
+        ),
+    ]
+    return {
+        "photo": photo,
+        "img": img,
+        "record": record,
+        "full_gray_shape": list(full_gray.shape),
+        "candidates": cand,
+        "box": box,
+        "region_origin": origin,
+        "original": original,
+        "gray": gray,
+        "polarity": {"used": polarity, "region": region_pol, "photo": photo_pol},
+        "views": views,
+        "best_view": best,
+        "signs": signs,
+        "work_shape": list(work.shape),
+        "provider": prov_name,
+        "model": resolved_model,
+        "sent": sent,
+        "estimate": estimate,
+    }
 
 
-def estimate_text(state: dict[str, Any], *, prompts: list[str], locate: bool) -> tuple[str, float]:
+def estimate_text(state: dict[str, Any], *, prompts: list[str], locate: bool) -> tuple[str, float | None]:
     per = state["estimate"]
+    prov = state.get("provider") or rec.selected_provider_name()
+    n = len(prompts)
+    requests_count = 2 * n + (1 if locate else 0)
+    if prov == "gemini":
+        lines = [
+            f"provider Google Gemini ({prov}) · model {state['model']} · {requests_count} API request(s) "
+            f"({n} prompt variant(s) × 2 passes" + (" + 1 locate request" if locate else "") + ")",
+            "data transmission: the selected region/photograph (no filenames, records or secrets) will be sent to "
+            "Google's Gemini API; on the free tier, Google may use submitted content to improve products.",
+            "estimated cost: unknown (account eligibility, quotas and pricing are controlled by Google; not assumed free).",
+        ]
+        return "\n".join(lines), None
+
     one = sum(e["usd_maximum"] or 0 for e in per)
     typical = sum(e["usd_typical"] or 0 for e in per)
-    n = len(prompts)
     extra = 0.0
     if locate:
         whole = imaging.for_model(state["img"].rgb, state["model"])
-        loc = costs.estimate_call(state["model"], [(whole.width, whole.height)], len(rec.SYSTEM) + len(rec.LOCATE_PROMPT),
-                                  rec.MAX_TOKENS)
+        loc = costs.estimate_call(
+            state["model"],
+            [(whole.width, whole.height)],
+            len(rec.SYSTEM) + len(rec.LOCATE_PROMPT),
+            rec.MAX_TOKENS,
+            provider=prov,
+        )
         extra = loc["usd_maximum"] or 0
         typical += (loc["usd_typical"] or 0) / max(1, n)
     total_max = one * n + extra
-    lines = [f"model {state['model']} · {n} prompt variant(s) × 2 requests" + (" + 1 locate request" if locate else ""),
-             f"input per context request ≈ {per[0]['input_tokens_estimate']} tokens "
-             f"(images {per[0]['image_tokens']}); crop pass ≈ {per[1]['input_tokens_estimate']} tokens",
-             f"estimated cost: typical ≈ ${typical * n:.2f}, maximum ≈ ${total_max:.2f} (list prices; output "
-             f"capped at {rec.MAX_TOKENS} tokens per request)"]
+    lines = [
+        f"provider {prov} · model {state['model']} · {n} prompt variant(s) × 2 requests"
+        + (" + 1 locate request" if locate else ""),
+        f"input per context request ≈ {per[0]['input_tokens_estimate']} tokens "
+        f"(images {per[0]['image_tokens']}); crop pass ≈ {per[1]['input_tokens_estimate']} tokens",
+        f"estimated cost: typical ≈ ${typical * n:.2f}, maximum ≈ ${total_max:.2f} (list prices; output "
+        f"capped at {rec.MAX_TOKENS} tokens per request)",
+    ]
     return "\n".join(lines), total_max
 
 
@@ -213,10 +262,12 @@ def _report_md(state: dict[str, Any], result: dict[str, Any] | None, run: dict[s
         lines += ["No recognition was run (dry run).", ""]
         return "\n".join(lines)
     u = result["uncertainty"]
-    lines += [f"* Model requested `{result['model_requested']}`, served `{result['model']}` · prompt "
-              f"`{result['prompt_variant']}` · prompt version `{result['prompt_version']}`",
+    cost_usd = run.get("cost", {}).get("usd_estimate")
+    cost_label = f"${cost_usd}" if cost_usd is not None else "unknown"
+    lines += [f"* Provider: `{result.get('provider', 'unknown')}` · model requested `{result['model_requested']}`, "
+              f"served `{result['model']}` · prompt `{result['prompt_variant']}` · prompt version `{result['prompt_version']}`",
               f"* Script (model's judgement): {result['script']} · reading direction: {result['reading_direction']}",
-              f"* Cost estimate: ${run.get('cost', {}).get('usd_estimate')} · elapsed {result['elapsed_s']} s", "",
+              f"* Cost estimate: {cost_label} · elapsed {result['elapsed_s']} s", "",
               "## Counts", "",
               f"{u['signs']} signs: {u['agreed_clear']} both passes agree and call clear · {u['agreed_uncertain']} "
               f"agree but uncertain · {u['passes_disagree']} passes disagree · {u['unreadable']} unreadable "
@@ -259,6 +310,7 @@ def run(state: dict[str, Any], *, out_root: Path = OUT_ROOT, prompts: list[str] 
         "processing": {"polarity": state["polarity"]["used"], "view_sent": best.name, "view_chain": best.chain,
                        "sign_proposals_scale": state["signs"]["chosen_scale"], "work_shape": state["work_shape"],
                        "model_image": state["sent"].record()},
+        "provider": state.get("provider"),
         "model": state["model"], "prompt_version": rec.PROMPT_VERSION, "prompts": prompts,
         "estimate": state["estimate"], "dry_run": dry_run}
     result = None

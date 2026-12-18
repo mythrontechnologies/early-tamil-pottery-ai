@@ -65,6 +65,30 @@ elif go:
 res = st.session_state.get("tm_result")
 if res is not None:
     render_result(res)
+    st.subheader("Tamil-Brahmi transcription → Tamil script conversion")
+    st.caption("Script conversion only; it is not a Tamil meaning or English translation. The source text is preserved.")
+    if st.checkbox("This input is a user-supplied or verified Tamil-Brahmi Unicode transcription",
+                   key="tm_tb_confirm"):
+        if st.button("Convert verified transcription to Tamil script", key="tm_tb_convert"):
+            from src.epigraphy.aksharamukha import TransliterationError, convert_tamil_brahmi_to_tamil
+
+            try:
+                st.session_state["tm_conversion"] = convert_tamil_brahmi_to_tamil(res.text or "").to_dict()
+                st.session_state.pop("tm_conversion_error", None)
+            except TransliterationError as exc:
+                st.session_state.pop("tm_conversion", None)
+                st.session_state["tm_conversion_error"] = str(exc)
+        if st.session_state.get("tm_conversion_error"):
+            st.error(st.session_state["tm_conversion_error"])
+        if conversion := st.session_state.get("tm_conversion"):
+            st.markdown("**Tamil-Brahmi transcription (source)**")
+            st.code(conversion["source_text"], language=None)
+            st.markdown("**Tamil script conversion (generated separately)**")
+            st.code(conversion["output_text"], language=None)
+            st.caption(f"Aksharamukha {conversion['engine_version']} · {conversion['source_script']} → "
+                       f"{conversion['target_script']} · script conversion, not translation")
+    else:
+        st.info("No conversion run. Unverified text and unclear markers are never sent to the converter.")
     check_signs(res.text or "")
     from ui.exploratory import mapping_panel
 

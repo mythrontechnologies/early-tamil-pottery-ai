@@ -43,6 +43,7 @@ st.set_page_config(page_title="Early Tamil Pottery AI", layout="wide")
 
 pages = st.navigation({
     "": [st.Page("views/image_mode.py", title="Image Mode", default=True),
+         st.Page("views/demo_mode.py", title="Demonstration Image", url_path="demo"),
          st.Page("views/text_mode.py", title="Text Mode", url_path="text")],
     "Research & Review": [
     st.Page("views/overview.py", title="Overview", url_path="overview"),

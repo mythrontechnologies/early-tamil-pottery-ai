@@ -35,8 +35,22 @@ RNG = np.random.default_rng(7)
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """No real credentials or sign-in profile can leak into a test; the access state is reset."""
-    for name in (rec.KEY_ENV, rec.TOKEN_ENV, "ANTHROPIC_PROFILE", "ANTHROPIC_IDENTITY_TOKEN",
-                 "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_FEDERATION_RULE_ID", rec.FALLBACK_ENV, rec.MODEL_ENV):
+    for name in (
+        rec.PROVIDER_ENV,
+        rec.GEMINI_KEY_ENV,
+        rec.GOOGLE_KEY_ENV,
+        rec.GEMINI_MODEL_ENV,
+        rec.GEMINI_TIMEOUT_ENV,
+        rec.GEMINI_BASE_URL_ENV,
+        rec.KEY_ENV,
+        rec.TOKEN_ENV,
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_IDENTITY_TOKEN",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        rec.FALLBACK_ENV,
+        rec.MODEL_ENV,
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("ANTHROPIC_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))      # no ~/.config/anthropic sign-in profile
@@ -347,15 +361,21 @@ def test_credential_and_credit_errors_are_not_retried(monkeypatch: pytest.Monkey
 
 
 def test_credentials_are_reported_by_kind_never_by_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    assert rec.credentials_source() == (None, "")
-    assert "ant auth login" in rec.unavailable_reason()
+    assert rec.credentials_source("gemini") == (None, "")
+    assert rec.GEMINI_KEY_ENV in rec.unavailable_reason("gemini")
+    monkeypatch.setenv(rec.GEMINI_KEY_ENV, "AIza-test-secret-value")
+    kind, problem = rec.credentials_source("gemini")
+    assert kind == rec.GEMINI_KEY_ENV and "secret" not in kind + problem and rec.unavailable_reason("gemini") == ""
+
+    assert rec.credentials_source("anthropic") == (None, "")
+    assert "ant auth login" in rec.unavailable_reason("anthropic")
     monkeypatch.setenv(rec.KEY_ENV, "sk-test-secret-value")
-    kind, problem = rec.credentials_source()
-    assert kind == rec.KEY_ENV and "secret" not in kind + problem and rec.unavailable_reason() == ""
+    kind, problem = rec.credentials_source("anthropic")
+    assert kind == rec.KEY_ENV and "secret" not in kind + problem and rec.unavailable_reason("anthropic") == ""
     monkeypatch.delenv(rec.KEY_ENV)
     monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "missing"))    # an explicit, broken configuration
-    kind, problem = rec.credentials_source()
-    assert kind is None and "configuration cannot be used" in problem and problem in rec.unavailable_reason()
+    kind, problem = rec.credentials_source("anthropic")
+    assert kind is None and "configuration cannot be used" in problem and problem in rec.unavailable_reason("anthropic")
 
 
 # ------------------------------------------------------------------------------------------------------ costs
@@ -469,7 +489,7 @@ def test_live_cli_sends_nothing_without_confirmation_and_dry_run_writes_evidence
 
     monkeypatch.setattr(live, "_declare_lock", lambda: access.set_exploratory(frozenset()))
     used: list[str] = []
-    monkeypatch.setattr(rec, "configured_provider", lambda: used.append("provider") or None)
+    monkeypatch.setattr(rec, "configured_provider", lambda *a, **k: used.append("provider") or None)
     path, out = _photo(tmp_path), tmp_path / "bundles"
     assert main(["live", str(path), "--region", "0,0,1,1", "--out", str(out)]) == 3
     assert not used and "estimated cost" in capsys.readouterr().out

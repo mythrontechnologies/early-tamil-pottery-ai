@@ -335,8 +335,11 @@ def mapping_panel(text: str, *, lexicon: Any, mode: str, signs: list[dict[str, A
                [[r["sign"], r["status"], r["entry"]] for r in mp.lookup_signs(values)])
 
     st.subheader("Word-by-word mapping")
-    _table(["Word", "Status", "Tamil", "English", "Why"],
-           [[w["word"], w["status"], w["meaning_ta"] or "—", w["meaning_en"] or "—", w["why"]] for w in res["words"]])
+    _table(["Word", "Status", "Evidence category", "Reviewed Tamil meaning", "Reviewed English gloss", "Why"],
+           [[w["word"], w["status"], w.get("evidence_category", mp.CATEGORY_UNRESOLVED),
+             (w["meaning_ta"] or "UNRESOLVED") if w["status"] == mp.VERIFIED else "UNRESOLVED",
+             (w["meaning_en"] or "UNRESOLVED") if w["status"] == mp.VERIFIED else "UNRESOLVED", w["why"]]
+            for w in res["words"]])
     evidence = [[c["form"], c["basis"], c["source"], c["as_printed"] or "—"] for w in res["words"]
                 for c in w["candidates"]]
     evidence += [["(whole reading)", m["status"], m["source"], m["as_printed"]]
@@ -344,23 +347,32 @@ def mapping_panel(text: str, *, lexicon: Any, mode: str, signs: list[dict[str, A
     if evidence:
         st.markdown("**Evidence for matches**")
         _table(["Form", "Basis", "Source", "Interpretation as printed"], evidence)
+    proposals = [c for w in res["words"] for c in w["candidates"]
+                 if c.get("category") in (mp.CATEGORY_USER_SUPPLIED, mp.CATEGORY_MACHINE_GENERATED)]
+    if proposals:
+        with st.expander("Provisional user or machine proposals — not translations"):
+            for proposal in proposals:
+                st.write(f"{proposal['form']}: {proposal['meaning_ta'] or '—'} · "
+                         f"{proposal['meaning_en'] or '—'} ({proposal['category']}; {proposal['basis']})")
 
-    st.subheader("B. Tamil interpretation")
-    _tags(res["status"])
-    st.write(res["tamil"] or "Not available: no word has a Tamil meaning from the reviewed lexicon or from you.")
-    st.subheader("C. English translation")
-    _tags(res["status"])
-    st.write(res["english"] or "Not available: no word has an English meaning from the reviewed lexicon or from you.")
-    st.caption("Word-by-word gloss in reading order, not a grammatical translation.")
-    if any(sentence):
-        st.markdown("**Proposed sentence-level interpretation**")
-        _tags(mp.MACHINE, mp.PROVISIONAL)
-        st.write(" · ".join(x for x in sentence if x))
-        st.caption("Composed by the recognition model from its own reading. UNVERIFIED; no scholarly evidence.")
+    approved = [w for w in res["words"] if w["status"] == mp.VERIFIED]
+    ta_line = " ".join(w["meaning_ta"] or "UNRESOLVED" for w in res["words"]) if approved else "UNRESOLVED"
+    en_line = " ".join(w["meaning_en"] or "UNRESOLVED" for w in res["words"]) if approved else "UNRESOLVED"
+    st.subheader("B. Tamil meaning (reviewed lexical evidence only)")
+    _tags(mp.VERIFIED if approved else mp.UNRESOLVED)
+    st.write(ta_line)
+    st.subheader("C. English gloss / translation (reviewed lexical evidence only)")
+    _tags(mp.VERIFIED if approved else mp.UNRESOLVED)
+    st.write(en_line)
+    st.caption("Word-by-word reviewed glosses only; no sentence is composed. User and machine proposals remain provisional.")
     st.markdown("**Unresolved:** " + (", ".join(f"`{w}`" for w in res["unresolved"]) or "none"))
 
-    doc = mp.report(res, mode=mode, signs=signs, user_mappings=vocab,
-                    sentence_interpretation={"tamil": sentence[0], "english": sentence[1]}, **extra)
+    reviewed_res = {**res, "words": [
+        {**w, "meaning_ta": w["meaning_ta"] if w["status"] == mp.VERIFIED else "",
+         "meaning_en": w["meaning_en"] if w["status"] == mp.VERIFIED else ""} for w in res["words"]
+    ], "tamil": ta_line, "english": en_line}
+    doc = mp.report(reviewed_res, mode=mode, signs=signs, user_mappings=vocab,
+                    machine_sentence_hypothesis={"tamil": sentence[0], "english": sentence[1]}, **extra)
     st.download_button("Download the evidence report (JSON)", json.dumps(doc, ensure_ascii=False, indent=2),
                        "exploratory_evidence_report.json", "application/json", key="xp_report", type="primary")
 
@@ -387,9 +399,11 @@ def _analyse(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: 
         wb.crop_box(np.asarray(img.rgb), box)))
     rv = _region_views(img, xs, box, work, processing)
     enhanced, chain = imaging.render(rv["base"], view, rv["polarity"])
+    direction = st.session_state.get("xp_dir")
     result = rec.recognise(rec.Views(original, enhanced, enhanced_name=view, enhanced_chain=chain,
                                      region_in_source=None if turned else box,
-                                     opencv_signs=[b["box"] for b in rv["opencv_signs"]["boxes"]]),
+                                     opencv_signs=[b["box"] for b in rv["opencv_signs"]["boxes"]],
+                                     reading_direction=direction),
                            provider, image_sha256=img.sha256, prompt=prompt)
     signs = []
     for found, end in zip(result["signs"], rec.word_ends(result["signs"]), strict=True):
@@ -402,13 +416,16 @@ def _analyse(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: 
     out = {**result, "reading": mp.assemble_signs(signs)}
     xs["auto"][key] = out
     xs.setdefault("history", []).append({
+        "provider": result.get("provider", provider.name),
         "prompt": prompt, "view": view, "model": result["model"], "signs": len(signs), "reading": out["reading"],
-        "unreadable": result["uncertainty"]["unreadable"], "usd": result["cost"]["usd_estimate"],
+        "unreadable": result["uncertainty"]["unreadable"],
+        "usd": result["cost"]["usd_estimate"] if result["cost"].get("usd_estimate") is not None else "unknown",
         "elapsed_s": result["elapsed_s"]})
     return out
 
 
-def _estimate(img: wb.Ingested, box: dict[str, float], model: str, n_signs: int, locate: bool) -> dict[str, Any]:
+def _estimate(img: wb.Ingested, box: dict[str, float], provider_name: str, model: str, n_signs: int,
+              locate: bool) -> dict[str, Any]:
     """Pre-request estimate: sizes as they will be sent, the crop sheets from the OpenCV sign count."""
     h = max(1, round(box["height"] * img.height_px))
     w = max(1, round(box["width"] * img.width_px))
@@ -419,29 +436,88 @@ def _estimate(img: wb.Ingested, box: dict[str, float], model: str, n_signs: int,
     per = rec.signs_per_sheet(model)
     n = max(1, n_signs)
     rows = min(n, per) // rec.SHEET_COLUMNS + 1
-    parts = [costs.estimate_call(model, [sent, sent], len(rec.SYSTEM) + 900, rec.MAX_TOKENS),
+    max_tok = rec.GEMINI_MAX_TOKENS if provider_name == "gemini" else rec.MAX_TOKENS
+    parts = [costs.estimate_call(model, [sent, sent], len(rec.SYSTEM) + 900, max_tok, provider=provider_name),
              costs.estimate_call(model, [(rec.SHEET_COLUMNS * rec.SHEET_CELL, rows * rec.SHEET_CELL)]
-                                 * (1 + (n - 1) // per), len(rec.SYSTEM) + 300, rec.MAX_TOKENS)]
+                                 * (1 + (n - 1) // per), len(rec.SYSTEM) + 300, max_tok, provider=provider_name)]
     if locate:
         whole = imaging.resized_size(img.width_px, img.height_px, *imaging.TIERS[imaging.vision_tier(model)])
-        parts.append(costs.estimate_call(model, [whole], len(rec.SYSTEM) + 400, rec.MAX_TOKENS))
+        parts.append(costs.estimate_call(model, [whole], len(rec.SYSTEM) + 400, max_tok, provider=provider_name))
     priced = all(p["priced"] for p in parts)
-    return {"requests": len(parts), "typical": sum(p["usd_typical"] or 0 for p in parts) if priced else None,
-            "maximum": sum(p["usd_maximum"] or 0 for p in parts) if priced else None,
-            "input_tokens": sum(p["input_tokens_estimate"] for p in parts)}
+    toks = [p["input_tokens_estimate"] for p in parts]
+    return {
+        "provider": provider_name,
+        "requests": len(parts),
+        "typical": sum(p["usd_typical"] or 0 for p in parts) if priced else None,
+        "maximum": sum(p["usd_maximum"] or 0 for p in parts) if priced else None,
+        "input_tokens": sum(t for t in toks if t is not None) if all(t is not None for t in toks) else None,
+    }
+
+
+def _provider_status_label(provider_name: str, reason: str, last_error: str | None) -> str:
+    if last_error:
+        return "ERROR"
+    if not reason:
+        return "READY"
+    source, _ = rec.credentials_source(provider_name)
+    if source is None and ("key" in reason.lower() or "credentials" in reason.lower()):
+        return "KEY MISSING"
+    return "UNAVAILABLE"
 
 
 def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float], work: np.ndarray,
                       processing: dict[str, Any]) -> dict[str, Any] | None:
     st.subheader("4. Automatic recognition")
-    reason = rec.unavailable_reason()
-    provider = rec.configured_provider()
+    configured = rec.selected_provider_name()
+    provider_name = st.selectbox("Recognition provider", ["ollama", "gemini", "anthropic"],
+                                 index=["ollama", "gemini", "anthropic"].index(configured)
+                                 if configured in ("ollama", "gemini", "anthropic") else 0,
+                                 format_func=lambda p: {"ollama": "Ollama — local", "gemini": "Gemini — cloud",
+                                                        "anthropic": "Anthropic — cloud"}[p],
+                                 key="xp_provider")
+    display_name = rec.provider_display_name(provider_name)
+    reason = rec.unavailable_reason(provider_name)
+    provider = rec.configured_provider(provider_name)
+    model = provider.model if provider else rec.configured_model_id(provider_name)
+    last_err = xs.get("last_error")
+    status_label = _provider_status_label(provider_name, reason, last_err)
+
+    st.markdown(f"**Provider:** {display_name} (`{provider_name}`) · **Model:** `{model}` · **Status:** `{status_label}`")
+    for warn in rec.provider_warnings(provider_name):
+        st.warning(warn)
     if provider is None:
         st.error(f"Automatic recognition cannot run: {reason}. The manual correction tools below still work.")
     else:
-        st.caption(f"Sends this photograph (or the selected region) to Anthropic's API, model `{provider.model}`, "
-                   "billed to the configured Anthropic account. It is not a validated Tamil-Brahmi recogniser; its "
-                   "accuracy is unmeasured. A refused request is reported, never re-sent to another model.")
+        if provider_name == "gemini":
+            st.caption(
+                f"Sends only the selected photograph/region (never filenames, research records, secrets or "
+                f"blind-review data) to Google's Gemini API (`{provider.model}`). Account eligibility, quotas and "
+                "pricing are controlled by Google; on Google's free tier, submitted content may be used to improve "
+                "Google products. This is an exploratory hypothesis, not a validated Tamil-Brahmi recogniser."
+            )
+        elif provider_name == "anthropic":
+            st.caption(
+                f"Sends this photograph (or the selected region) to Anthropic's API, model `{provider.model}`, "
+                "billed to the configured Anthropic account. It is not a validated Tamil-Brahmi recogniser; its "
+                "accuracy is unmeasured. A refused request is reported, never re-sent to another model."
+            )
+        else:
+            st.caption(f"Image bytes are sent only to local Ollama at `{getattr(provider, 'base_url', 'localhost')}`. "
+                       "No cloud fallback is used. "
+                       "This is a provisional machine hypothesis, not scholarly approval.")
+
+    with st.expander("Provider diagnostics (no image sent)"):
+        sdk_ver = rec.sdk_version(provider_name) or "not installed"
+        cred_kind, _ = rec.credentials_source(provider_name)
+        st.caption(f"SDK version: `{sdk_ver}` · credential source: `{cred_kind or 'none'}`")
+        dc1, dc2 = st.columns(2)
+        if dc1.button("Check model availability", key="xp_diag_model", disabled=provider is None):
+            xs["diag"] = rec.diagnose_provider(provider_name, check_model=True, smoke_test=False)
+        if dc2.button("Run text smoke test", key="xp_diag_smoke", disabled=provider is None):
+            xs["diag"] = rec.diagnose_provider(provider_name, check_model=True, smoke_test=True)
+        if "diag" in xs:
+            st.json(xs["diag"])
+
     auto_region = st.session_state.get("xp_region") == AUTO
     rv = _region_views(img, xs, box, work, processing)
     ranked = rv["assessed"]["ranked"]
@@ -458,18 +534,31 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
                [[a.name, f"{a.score:.3f}", f"{a.separation:.2f}", f"{a.retention:.0%}", f"{a.spurious:.0%}",
                  f"{a.clipped:.0%}"] for a in ranked])
         st.caption(f"Stroke polarity: {rv['polarity']} · {rv['assessed']['note']}")
-    model = provider.model if provider else rec.DEFAULT_MODEL
-    est = _estimate(img, box, model, len(rv["opencv_signs"]["boxes"]), auto_region and not xs.get("located"))
-    cost_text = (f"≈ ${est['typical']:.2f} typical, at most ${est['maximum']:.2f}" if est["typical"] is not None
-                 else "no price listed for this model")
-    agreed = st.checkbox(f"I accept {est['requests']} billable request(s), {cost_text} (estimate from list prices)",
-                         key="xp_confirm", disabled=provider is None)
+
+    est = _estimate(img, box, provider_name, model, len(rv["opencv_signs"]["boxes"]),
+                    auto_region and not xs.get("located"))
+    if provider_name == "gemini":
+        cost_text = "cost unknown (Google controls account tier, quotas and pricing; not assumed free)"
+        confirm_label = (f"I confirm transmitting this image to Google Gemini (`{model}`), accept "
+                         f"{est['requests']} API request(s) ({cost_text}), and understand free-tier terms.")
+    elif provider_name == "anthropic":
+        cost_text = (f"≈ ${est['typical']:.2f} typical, at most ${est['maximum']:.2f}" if est["typical"] is not None
+                     else "no price listed for this model")
+        confirm_label = f"I accept {est['requests']} billable request(s), {cost_text} (estimate from list prices)"
+
+    agreed = True if provider_name == "ollama" else st.checkbox(confirm_label, key="xp_confirm", disabled=provider is None)
     again = st.checkbox("Send a new request even if this exact analysis already ran in this session", key="xp_again")
-    clicked = st.button("Analyse inscription automatically", key="xp_auto", type="primary",
+    b1, b2 = st.columns([3, 1])
+    clicked = b1.button("Analyse inscription automatically", key="xp_auto", type="primary",
                         disabled=provider is None or not agreed)
+    if b2.button("Cancel / reset confirmation", key="xp_cancel"):
+        xs.pop("pending", None)
+        xs.pop("last_error", None)
+        _reset("xp_confirm")
     pending = xs.pop("pending", False)
-    cache_key = _key({**processing, "view": view, "prompt": prompt, "model": model})
+    cache_key = _key({**processing, "view": view, "prompt": prompt, "provider": provider_name, "model": model})
     if provider is not None and (clicked or pending):
+        xs.pop("last_error", None)
         try:
             if clicked and auto_region and not xs.get("located"):   # find the writing first, then cut it out
                 with st.spinner("Finding the inscription…"):
@@ -496,7 +585,10 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
                     out = _analyse(img, xs, box, work, processing, provider, view=view, prompt=prompt)
                 xs["cache"][cache_key] = {**out, "_signs": list(xs["signs"][_key(processing)])}
         except (rec.RecognitionError, access.Withheld) as exc:
-            st.error(f"No automatic reading: {exc}")
+            code = getattr(exc, "code", "ERROR")
+            nxt = getattr(exc, "next_action", "")
+            xs["last_error"] = code
+            st.error(f"No automatic reading [{code}]: {exc}" + (f" Next action: {nxt}" if nxt else ""))
     result = xs["auto"].get(_key(processing))
     if result is None:
         return None
@@ -507,15 +599,18 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
         return result
     u = result.get("uncertainty") or rec.uncertainty_summary(signs)
     st.write(f"**{len(signs)} signs** · {u['agreed_clear']} agreed clear · {u['passes_disagree']} passes disagree · "
-             f"{u['unreadable']} unreadable · script: {result['script']} · model `{result['model']}`")
+             f"{u['unreadable']} unreadable · script: {result['script']} · provider `{result.get('provider', provider_name)}` "
+             f"· model `{result['model']}`")
     st.markdown("**Machine draft**")
     st.code(result["reading"], language=None, wrap_lines=True)
     st.html('<div style="overflow-x:auto"><table class="etp-table"><thead><tr><th>#</th><th>Crop</th><th>Reading</th>'
-            "<th>Status</th><th>Candidates</th><th>In context / alone</th><th>Visual evidence</th></tr></thead><tbody>"
+            "<th>Status</th><th>Uncertainty reason</th><th>Candidates</th><th>In context / alone</th>"
+            "<th>Visual evidence</th></tr></thead><tbody>"
             + "".join(
                 f"<tr><td>{s['index']}</td><td><img alt='sign {s['index']}' style='height:56px' "
                 f"src='data:image/png;base64,{s['crop_png_base64']}'></td>"
                 f"<td>{e(s['value'] or '—')} {e(s['brahmi'])}</td><td>{e(s['status'])}</td>"
+                f"<td>{e(s.get('uncertainty_reason') or '—')}</td>"
                 f"<td>{e(', '.join(s['candidates']) or 'none')}</td>"
                 f"<td>{e(s['reading_in_context'] or '—')} / {e(s['reading_of_crop_alone'] or '—')}</td>"
                 f"<td>{e(s['visual_evidence'])}</td></tr>" for s in signs) + "</tbody></table></div>")
@@ -524,16 +619,25 @@ def _recognition_step(img: wb.Ingested, xs: dict[str, Any], box: dict[str, float
     if result["limitations"]:
         st.caption(f"Model's stated limitations: {result['limitations']}")
     cost = result.get("cost") or {}
-    st.caption(f"Provenance: model requested `{result.get('model_requested', result['model'])}`, served "
-               f"`{result['model']}` · prompt `{result.get('prompt_variant', rec.DEFAULT_PROMPT)}` version "
-               f"`{result.get('prompt_version', '—')}` · tokens in/out "
-               f"{cost.get('usage', {}).get('input_tokens', '—')}/{cost.get('usage', {}).get('output_tokens', '—')} · "
-               f"cost estimate ${cost.get('usd_estimate', '—')} · {result.get('elapsed_s', '—')} s · {u['calibration']}")
+    usage = cost.get("usage") or {}
+    usd_est = cost.get("usd_estimate")
+    cost_disp = f"${usd_est}" if usd_est is not None else "unknown"
+    think_tok = usage.get("thinking_tokens")
+    tok_disp = (
+        f"{usage.get('input_tokens', '—')}/{usage.get('output_tokens', '—')}"
+        + (f" (thinking {think_tok})" if think_tok else "")
+    )
+    st.caption(f"Provenance: provider `{result.get('provider', provider_name)}`, requested `{result.get('model_requested', result['model'])}`, "
+               f"served `{result['model']}` · prompt `{result.get('prompt_variant', rec.DEFAULT_PROMPT)}` version "
+               f"`{result.get('prompt_version', '—')}` · tokens in/out {tok_disp} · "
+               f"requests {cost.get('request_count', cost.get('calls', '—'))} · "
+               f"cost {cost_disp} · {result.get('elapsed_s', '—')} s · {u['calibration']}")
     if len(xs.get("history", [])) > 1:
         with st.expander(f"This photograph's analyses in this session ({len(xs['history'])})"):
-            _table(["Prompt", "View", "Model", "Signs", "Unreadable", "Reading", "USD", "Seconds"],
-                   [[h["prompt"], h["view"], h["model"], str(h["signs"]), str(h["unreadable"]), h["reading"],
-                     str(h["usd"]), str(h["elapsed_s"])] for h in xs["history"]])
+            _table(["Provider", "Prompt", "View", "Model", "Signs", "Unreadable", "Reading", "Cost", "Seconds"],
+                   [[h.get("provider", "—"), h["prompt"], h["view"], h["model"], str(h["signs"]),
+                     str(h["unreadable"]), h["reading"], str(h["usd"]), str(h["elapsed_s"])]
+                    for h in xs["history"]])
     return result
 
 
@@ -595,4 +699,8 @@ def image_flow(blob: bytes, name: str, record: dict[str, Any] | None, *, lexicon
                       for i, s in enumerate(signs, 1)],
                   extra={"image": img.facts(), "source": source, "processing": processing, "region_origin": origin,
                          "region_finding": xs.get("location") if st.session_state.get("xp_region") == AUTO else None,
-                         "recognition": result})
+                         "recognition": result,
+                         "machine_original_reading": result.get("reading") if result else None,
+                         "user_corrected_transcription": text,
+                         "reading_report_note": "Machine output and session corrections are reported separately; "
+                                                "corrections are not expert annotations."})

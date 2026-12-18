@@ -12,7 +12,7 @@ streamlit run app/main.py        # opens Image Mode; Text Mode is beside it
 | | Image Mode (`/`) | Text Mode (`/text`) |
 |---|---|---|
 | Input | a photograph of an inscription | typed or pasted text: Tamil-Brahmi (Unicode), Tamil script, or a Latin transliteration |
-| What runs | image validation → SHA-256 identity → inscription regions → grapheme recognition (a **promoted** research recogniser only) → sequence assembly → the linguistic engine | the linguistic engine only — **no image code is imported** (tested) |
+| What runs | standard reading: image validation → SHA-256 identity → evidence-only reading service. Optional exploratory workflow: image/region review → explicitly selected provider (local Ollama or selected cloud provider) → provisional candidates → manual per-sign correction → downloadable evidence JSON. | the linguistic engine only — **no image code is imported** (tested) |
 | Section A | the **extracted** reading, always labelled an *AI draft*; a reading a person recorded for a **registered** photograph is shown separately with its source | the text **exactly as entered** |
 
 ## The result (both modes)
@@ -99,3 +99,29 @@ self-declared.
 * **Word-by-word only.** B and C concatenate approved glosses; no grammar or free composition.
 * **No benchmark.** CER / WER (`src/epigraphy/scoring.py`) are scored only against expert-resolved
   readings of frozen gold artifacts; none exist, so evaluation is BLOCKED.
+
+## Optional local-model demonstrator and manual transcription
+
+Image Mode's exploratory workflow is separate from the evidence-only reading service. It can send a
+selected image/region to the explicitly selected provider. Ollama uses only the configured loopback
+endpoint and never falls back to Gemini or Anthropic. Its answers, crops and candidates are provisional
+machine observations. Blind-review locks are checked before any model call. The contextual pass and
+crop-sheet cross-check preserve alternatives and disagreements; a human can adjust crop boundaries and
+correct each sign. The report keeps the original machine reading alongside the session's corrected
+transcription. A manually entered sign value is not automatic OCR or expert approval.
+
+The separate **Demonstration Image** page accepts uploads only. It checks the image SHA-256 against
+the research corpus hash index and the blind-review lock before decoding. Users must confirm the image
+is not corpus material, is not under blind assessment, and may be sent to the selected provider. If
+the corpus index or blind-lock state cannot be verified, the page refuses processing. It does not
+resolve reviewer identity or load annotations, sign inventories, approved readings, or lexical stores.
+Results remain in temporary session state with the label
+`DEMONSTRATION OUTPUT — NOT EXPERT VERIFIED — NOT RESEARCH EVIDENCE`.
+
+Text Mode preserves the exact supplied transcription and shows uncertainty markers. An optional
+Aksharamukha conversion accepts only complete Tamil-Brahmi Unicode text after the user confirms it is
+user-supplied or verified. The Tamil script output is separate from the source transcription; this is
+script conversion, not transcription, translation, or evidence of a sign's reading. The Tamil meaning
+and English gloss lines show reviewed lexical evidence only; otherwise they say UNRESOLVED. User and
+machine proposals remain in a separately labelled provisional section. See
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) for the package API and license metadata.

@@ -53,8 +53,8 @@ def render_result(res: Any) -> None:
 
     # B, C ---------------------------------------------------------------------------------------
     none = res.state == "unresolved" or not (res.tamil or res.english)
-    why = "Not available — " + ("there is no reading to translate." if res.text is None else
-                                "no reliable interpretation is supported by reviewed lexical evidence.")
+    why = "Not available; UNRESOLVED — " + ("there is no reading to translate." if res.text is None else
+                                            "no reliable interpretation is supported by reviewed lexical evidence.")
     _block("B. Modern Tamil translation / interpretation", f"<p>{e(why)}</p>" if none else _text(res.tamil, "ta"),
            "word-by-word, from reviewed lexical entries" if not none else "")
     _block("C. English translation", f"<p>{e(why)}</p>" if none else _text(res.english, "en"),

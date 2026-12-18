@@ -46,7 +46,9 @@ MAX_BASE64_BYTES = 9_500_000
 
 
 def vision_tier(model: str) -> str:
-    """``high`` for Claude 4.7 and later model ids, ``standard`` otherwise (and for ids it cannot parse)."""
+    """``high`` for Gemini models and Claude 4.7+ model ids, ``standard`` otherwise (and for unknown ids)."""
+    if model.startswith("gemini-"):
+        return "high"
     m = re.match(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:\b|-|$)", model)
     if not m:
         return "standard"
